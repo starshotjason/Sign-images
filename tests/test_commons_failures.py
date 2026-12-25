@@ -127,7 +127,14 @@ def test_files_of_a_failed_lookup_are_used_but_the_query_is_asked_again(commons)
 def test_run_stops_when_nothing_is_answered(commons):
     commons.reply = lambda p: Reply({}, 503)
     with pytest.raises(RuntimeError, match="5 queries in a row"): commons.run("search_commons")
-    assert len(commons.asked) == 5 * 12
+    assert len(commons.asked) == 5 * 12 + 1                                          # and one simple query to be sure
+
+
+def test_lasting_bad_queries_do_not_stop_a_run_while_commons_answers(commons):
+    """Answers from the cache do not show that Commons is up, so bad queries look as if they came in a row."""
+    commons.reply = lambda p: {"query": {"general": {}}} if p.get("meta") == "siteinfo" else ERROR
+    for q in range(12):
+        with pytest.raises(commons.failure_type): commons.api({"q": q})
 
 
 def test_failed_lookups_alone_do_not_stop_the_run(commons):

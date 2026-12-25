@@ -34,9 +34,15 @@ def failure(d):
     m = LOOKUP_FAILED.search(json.dumps((d.get("warnings") or {}).get("search") or ""))
     return m.group(0) if m else ""
 
+def answering():
+    """Does Commons answer the simplest query? Tells a few bad queries from an outage."""
+    try: return "query" in S.get(API, params={"action": "query", "meta": "siteinfo", "format": "json"}, timeout=60).json()
+    except (requests.RequestException, ValueError, TypeError): return False
+
 def _give_up(text, reply=None):
     """Raise for a query that got no result. A failed category lookup still shows that Commons is answering."""
     _down[0] = 0 if reply else _down[0] + 1
+    if _down[0] >= MAX_DOWN and answering(): _down[0] = 0      # answers from the cache do not reset the count
     if _down[0] >= MAX_DOWN: raise ApiDown(f"{MAX_DOWN} queries in a row failed, last: {text}")
     raise ApiFailure(text, reply)
 

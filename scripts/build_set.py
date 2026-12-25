@@ -85,7 +85,7 @@ def other_country_named(iso, txt):
                 if len(n) > 3 and n != "west bank": names.setdefault(n, set()).add(c[0])      # many rivers have a west bank
         for code, ns in PLACES.items():
             for n in ns: names.setdefault(n, set()).add(code)
-        ALL_NAMES = names, re.compile(r"\b(" + "|".join(map(re.escape, sorted(names, key=len, reverse=True))) + r")\b")
+        ALL_NAMES = names, re.compile(r"\b(" + "|".join(map(re.escape, sorted(names, key=len, reverse=True))) + r")(?!\w)")
     names, rx = ALL_NAMES
     return any(iso not in names[m.group(1)] for m in rx.finditer(plain(txt)))
 

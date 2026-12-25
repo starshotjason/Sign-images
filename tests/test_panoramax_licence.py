@@ -80,10 +80,11 @@ def test_old_sidecar_with_a_link_title_is_understood(project):
 
 
 def test_probe_does_not_save_a_failed_country(sl, monkeypatch):
-    def blocked(*a): raise sl.Blocked("p.example")
-    monkeypatch.setattr(sl, "city_frames", blocked); sl.probe({"FR"})
-    monkeypatch.setattr(sl, "get_json", lambda *a, **k: None); sl.probe_kv({"FR"})
-    for name in ("probe.json", "probe_kv.json"):
-        p = os.path.join(sl.WORK, name); assert not os.path.exists(p) or "FR" not in json.load(open(p))
-    monkeypatch.setattr(sl, "city_frames", lambda lat, lon: ([], {})); sl.probe({"FR"})
-    assert "FR" in json.load(open(os.path.join(sl.WORK, "probe.json")))
+    class Down: status_code = 500
+    monkeypatch.setattr(sl, "http_get", lambda *a, **k: Down)
+    for run, name in ((sl.probe, "probe.json"), (sl.probe_kv, "probe_kv.json")):
+        run({"FR"}); p = os.path.join(sl.WORK, name)
+        assert not os.path.exists(p) or "FR" not in json.load(open(p))
+    json.dump({"FR": [{"city": "Paris", "error": "x"}]}, open(os.path.join(sl.WORK, "probe.json"), "w"))   # saved by the old version
+    monkeypatch.setattr(sl, "city_frames", lambda lat, lon, strict: ([], {})); sl.probe({"FR"})
+    assert "error" not in json.load(open(os.path.join(sl.WORK, "probe.json")))["FR"][0]

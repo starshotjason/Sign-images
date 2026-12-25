@@ -26,7 +26,7 @@ def test_own_name_is_not_another_country(bs, iso, text): assert not bs.other_cou
     ("CG", "democratic republic of the congo"), ("PG", "papua new guinea and guinea"), ("TD", "chad smith, new york"),
     ("MX", "signs in new mexico"), ("WS", "signs in american samoa"), ("US", "signs in toronto"), ("GB", "sydney"),
     ("IE", "signs in northern ireland"), ("MY", "signs in singapore"), ("CI", "signs in ghana"), ("IN", "little india"),
-    ("GE", "atlanta, georgia"), ("MN", "inner mongolia"), ("NE", "niger state"), ("TD", "chad, toronto")])
+    ("GE", "atlanta, georgia"), ("MN", "inner mongolia"), ("NE", "niger state"), ("TD", "chad, toronto"), ("US", "shop signs in georgia (country)")])
 def test_another_country_is_still_noticed(bs, iso, text): assert bs.other_country_named(iso, text)
 
 

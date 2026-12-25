@@ -109,13 +109,16 @@ def http_get(url, params=None, stream=False, timeout=60):
     raise RuntimeError("giving up on " + url)
 
 
-def get_json(url, params=None, cache=True):
+def get_json(url, params=None, cache=True, strict=False):
+    """The JSON reply, or None when the request failed; strict: raise Blocked instead."""
     key = hashlib.sha1((url + "?" + urlencode(sorted((params or {}).items()))).encode()).hexdigest()
     path = os.path.join(API_CACHE, key + ".json")
     if cache and os.path.exists(path):
         return json.load(open(path))
     r = http_get(url, params)
-    if r.status_code != 200: return None
+    if r.status_code != 200:
+        if strict: raise Blocked(f"{urlparse(url).hostname} (HTTP {r.status_code})")
+        return None
     d = r.json()
     json.dump(d, open(path, "w"))
     return d
@@ -150,12 +153,12 @@ def via(feature):
     return None, None
 
 
-def pmx_search(bb, collections=None, limit=100, pages=1):
+def pmx_search(bb, collections=None, limit=100, pages=1, strict=False):
     params = {"bbox": bb, "limit": limit}
     if collections: params["collections"] = ",".join(collections)
     url, out = PMX + "/search", []
     for _ in range(pages):
-        d = get_json(url, params)
+        d = get_json(url, params, strict=strict)
         if not d: break
         out += d.get("features", [])
         nxt = [l["href"] for l in d.get("links", []) if l.get("rel") == "next"]
@@ -164,10 +167,10 @@ def pmx_search(bb, collections=None, limit=100, pages=1):
     return out
 
 
-def pmx_collections(bb, pages=3):
+def pmx_collections(bb, pages=3, strict=False):
     url, params, out = PMX + "/collections", {"bbox": bb, "limit": 100}, []
     for _ in range(pages):
-        d = get_json(url, params)
+        d = get_json(url, params, strict=strict)
         if not d: break
         out += d.get("collections", [])
         nxt = [l["href"] for l in d.get("links", []) if l.get("rel") == "next"]
@@ -194,13 +197,13 @@ def probe_reachable(host):
     return ok
 
 
-def city_frames(lat, lon):
-    """Panoramax frames in a city bbox. Returns (features, {host: count})."""
+def city_frames(lat, lon, strict=False):
+    """Panoramax frames in a city bbox. Returns (features, {host: count}). strict: a failed request raises Blocked."""
     bb = bbox(lat, lon)
-    feats = pmx_search(bb, limit=100)
+    feats = pmx_search(bb, limit=100, strict=strict)
     hosts = {}
     for f in feats: hosts[hd_host(f)] = hosts.get(hd_host(f), 0) + 1
-    cols = pmx_collections(bb)
+    cols = pmx_collections(bb, strict=strict)
     extra = []
     for c in cols:
         name, href = via(c)
@@ -212,7 +215,7 @@ def city_frames(lat, lon):
     if extra:
         seen = {f["id"] for f in feats}
         for i in range(0, len(extra), 20):
-            for f in pmx_search(bb, collections=extra[i:i + 20], limit=100, pages=3):
+            for f in pmx_search(bb, collections=extra[i:i + 20], limit=100, pages=3, strict=strict):
                 if f["id"] not in seen:
                     feats.append(f); seen.add(f["id"]); hosts[hd_host(f)] = hosts.get(hd_host(f), 0) + 1
     return feats, hosts
@@ -278,8 +281,8 @@ def sample(frames, budget):
 
 def kv_nearby(lat, lon, strict=False):
     """Nearest photo of each KartaView sequence around a point (API caps radius at 500 m). strict: no answer raises."""
-    d = get_json(KV_API + "/2.0/photo/", {"lat": f"{lat:.5f}", "lng": f"{lon:.5f}", "radius": 500, "itemsPerPage": 100})
-    if d is None and strict: raise Blocked("KartaView did not answer")
+    d = get_json(KV_API + "/2.0/photo/", {"lat": f"{lat:.5f}", "lng": f"{lon:.5f}", "radius": 500, "itemsPerPage": 100},
+                 strict=strict)
     xs = ((d or {}).get("result") or {}).get("data") or []
     return [x for x in xs if dist_m((lat, lon), (float(x["lat"]), float(x["lng"]))) <= 600]
 
@@ -655,13 +658,13 @@ def order(only):
 def probe(only):
     out = {}
     path = os.path.join(WORK, "probe.json")
-    if os.path.exists(path): out = json.load(open(path))
+    if os.path.exists(path): out = {k: v for k, v in json.load(open(path)).items() if not any("error" in r for r in v)}
     for iso, name, _ in order(only):
         if iso in out: continue
         rec = []
         for cname, lat, lon in CITIES.get(iso, []):
             try:
-                fs, hosts = city_frames(lat, lon)
+                fs, hosts = city_frames(lat, lon, strict=True)
             except Blocked as e:
                 rec.append({"city": cname, "error": str(e)}); continue
             reach = sum(1 for f in fs if probe_reachable(hd_host(f)))
