@@ -13,7 +13,11 @@ def bs(project): return project.load("build_set")
     ("CA", "street signs in toronto, ontario"), ("AU", "sydney and melbourne"), ("SG", "signs in singapore"),
     ("GB", "shop signs in northern ireland"), ("US", "signs in new mexico"), ("TW", "taiwan, republic of china"),
     ("CN", "people's republic of china"), ("IE", "signs in the republic of ireland"), ("GE", "georgia (country)"), ("PS", "the west bank"),
-    ("EG", "a shop on the west bank, luxor")])
+    ("EG", "a shop on the west bank, luxor"),
+    ("CN", "shanghai, people\u2019s republic of china"), ("CN", "peoples republic of china"), ("CN", "republic of china era, shanghai"),
+    ("US", "ontario, california"), ("US", "melbourne, florida"), ("US", "atlanta, georgia"), ("US", "new england"),
+    ("CA", "london, ontario, canada"), ("SG", "little india, singapore"), ("CN", "inner mongolia, china"),
+    ("GW", "guinea bissau"), ("PG", "new guinea"), ("NG", "niger state, nigeria"), ("CD", "democratic republic of congo")])
 def test_own_name_is_not_another_country(bs, iso, text): assert not bs.other_country_named(iso, text)
 
 
@@ -21,7 +25,8 @@ def test_own_name_is_not_another_country(bs, iso, text): assert not bs.other_cou
     ("GN", "signs in papua new guinea"), ("GN", "signs in guinea-bissau"), ("SD", "signs in south sudan"),
     ("CG", "democratic republic of the congo"), ("PG", "papua new guinea and guinea"), ("TD", "chad smith, new york"),
     ("MX", "signs in new mexico"), ("WS", "signs in american samoa"), ("US", "signs in toronto"), ("GB", "sydney"),
-    ("IE", "signs in northern ireland"), ("MY", "signs in singapore"), ("CI", "signs in ghana")])
+    ("IE", "signs in northern ireland"), ("MY", "signs in singapore"), ("CI", "signs in ghana"), ("IN", "little india"),
+    ("GE", "atlanta, georgia"), ("MN", "inner mongolia"), ("NE", "niger state"), ("TD", "chad, toronto")])
 def test_another_country_is_still_noticed(bs, iso, text): assert bs.other_country_named(iso, text)
 
 
@@ -34,7 +39,8 @@ def candidate(bs, iso, title, found_by="keyword"):
 
 @pytest.mark.parametrize("iso, name", [("PG", "Papua New Guinea"), ("GQ", "Equatorial Guinea"), ("GW", "Guinea-Bissau"),
                                        ("SS", "South Sudan"), ("CD", "the Democratic Republic of the Congo"), ("CD", "DR Congo"),
-                                       ("CI", "Côte d'Ivoire"), ("SZ", "Swaziland")])
+                                       ("CI", "Côte d'Ivoire"), ("SZ", "Swaziland"), ("CI", "Cote d\u2019Ivoire"),
+                                       ("CD", "Democratic Republic of Congo"), ("GW", "Guinea Bissau")])
 def test_keyword_candidate_naming_its_country_is_not_marked_down(bs, iso, name):
     assert candidate(bs, iso, f"Shop sign in {name}") >= candidate(bs, "KE", "Shop sign in Kenya") >= 0
 

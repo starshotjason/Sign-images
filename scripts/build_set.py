@@ -56,30 +56,38 @@ def geo_mismatch(iso, c):
     try: got = geo_country(float(c["lat"]), float(c["lon"]))
     except Exception: return False
     return got != iso and got not in SAME_PLACE.get(iso, set())
-# Places and longer names that settle the country, beside the names in countries.py.
-MORE_NAMES = {
+# More ways to write a country's name, and names that contain another country's name.
+ALT_NAMES = {"GW": ["guinea bissau"], "PG": ["new guinea"], "CD": ["democratic republic of congo"], "CG": ["republic of congo"],
+             "CI": ["cote d'ivoire"], "CN": ["people's republic of china", "peoples republic of china"]}
+# Places that settle the country. One listed under two countries speaks against neither.
+PLACES = {
     "GB": ["england", "london", "uk", "birmingham", "manchester", "scotland", "northern ireland"],
     "US": ["usa", "new york", "california", "texas", "minneapolis", "chicago", "new mexico", "albuquerque", "ruidoso",
            "utah", "las vegas", "new orleans", "disney", "epcot", "orlando", "florida", "seattle", "atlanta", "kentucky",
            "missouri", "massachusetts", "peabody", "delaware", "american samoa", "pago pago", "guam", "mississippi",
-           "lowell", "peachtree", "louisiana", "hawaii"],
-    "CA": ["toronto", "ontario"], "AU": ["sydney", "melbourne"],
-    "TW": ["republic of china"], "CN": ["people's republic of china"]}
+           "lowell", "peachtree", "louisiana", "hawaii", "new england", "georgia", "ontario", "melbourne", "birmingham", "manchester"],
+    "CA": ["toronto", "ontario", "london"], "AU": ["sydney", "melbourne"], "TW": ["republic of china"],
+    "CN": ["republic of china", "inner mongolia"], "NG": ["niger state", "niger delta"], "ID": ["new guinea"],
+    "SG": ["little india"], "MY": ["little india"]}
+def plain(txt): return txt.lower().replace("\u2019", "'")
 def own_names(iso):
-    """Lower-case names of a country: the one in our list and the ones Commons uses, without a leading 'the'."""
+    """Lower-case names of a country: ours, the ones Commons uses, without a leading 'the', and ALT_NAMES."""
     c = next(c for c in COUNTRIES if c[0] == iso)
-    return {n.lower().removeprefix("the ") for n in [c[1], *c[2]]}
+    return {plain(n).removeprefix("the ") for n in [c[1], *c[2]]} | set(ALT_NAMES.get(iso, []))
 def other_country_named(iso, txt):
     """Another country's name appears as a word in the tags/title (keyword false positives such as 'Chad').
     The longest name at a place wins: 'papua new guinea' names Papua New Guinea, not Guinea."""
     global ALL_NAMES
     if ALL_NAMES is None:
-        names = {n: c[0] for c in COUNTRIES for n in own_names(c[0])
-                 if len(n) > 3 and n != "west bank"}         # many rivers have a west bank
-        names.update((n, code) for code, ns in MORE_NAMES.items() for n in ns)
+        names = {}
+        for c in COUNTRIES:
+            for n in own_names(c[0]):
+                if len(n) > 3 and n != "west bank": names.setdefault(n, set()).add(c[0])      # many rivers have a west bank
+        for code, ns in PLACES.items():
+            for n in ns: names.setdefault(n, set()).add(code)
         ALL_NAMES = names, re.compile(r"\b(" + "|".join(map(re.escape, sorted(names, key=len, reverse=True))) + r")\b")
     names, rx = ALL_NAMES
-    return any(names[m.group(1)] != iso for m in rx.finditer(txt))
+    return any(iso not in names[m.group(1)] for m in rx.finditer(plain(txt)))
 
 # ------------------------------------------------------------------ ranking
 LIC_OK = re.compile(r"^(cc0|cc by(-sa)? \d|cc-by(-sa)?-\d|public domain|pdm|public domain mark|cc by(-sa)?$)", re.I)
@@ -157,7 +165,7 @@ def score(c, langs, script):
         if place_hit: s += 2
         elif not c.get("found_by", "").startswith("openverse:") or not re.search(r"[^\x00-\u024f]", c.get("found_by", "")): s -= 8
     fb = c.get("found_by", "")
-    if fb == "keyword" and c.get("_iso") and not any(n in txt.lower() for n in own_names(c["_iso"])): s -= 8
+    if fb == "keyword" and c.get("_iso") and not any(n in plain(txt) for n in own_names(c["_iso"])): s -= 8
     if (fb == "keyword" or c.get("source") == "openverse") and c.get("_iso") and other_country_named(c["_iso"], txt.lower()): s -= 8
     if fb.startswith(("deepcat:street_name", "deepcat:house", "deepcat:address")): s += 2
     elif fb.startswith(("deepcat:shop", "deepcat:commercial", "deepcat:signboards", "deepcat:storefronts")): s += 1
