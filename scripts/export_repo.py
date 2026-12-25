@@ -31,7 +31,7 @@ L.append(f"**{len(recs)} openly licensed photos of street signs, address plates,
          "`docs/ocr-test-set.md` and `tests/fixtures/ocr-signs/`.\n")
 L.append("Score it with streetzim's runner:\n\n```sh\npython3 tools/ocr_photos.py --set <this repo>/ocr-signs --maps <maps folder> --out <out>\n```\n")
 L.append("## Layout\n\n- `ocr-signs/manifest.jsonl`: every record. `ocr-signs/<cc>/`: photos, `.source.json` provenance sidecars and the country's `manifest.jsonl`.\n"
-         "- `ocr-signs/ATTRIBUTIONS.md`: per-photo credits. **Each photo keeps its own licence** (CC0 / PD / CC BY / CC BY-SA / OGDL-Taiwan); this repo's code licence does not apply to them.\n"
+         "- `ocr-signs/ATTRIBUTIONS.md`: per-photo credits. **Each photo keeps its own licence** (CC0 / PD / CC BY / CC BY-SA / Licence Ouverte / OGDL-Taiwan); this repo's code licence does not apply to them.\n"
          "- `labels/`: raw review decisions, including rejects with reasons. `scripts/`: the crawl/rank/fetch/assemble pipeline. `LABELING.md`: the transcription rules.\n")
 L.append("## Status of labels\n\n- `label_status: visually transcribed`: `lines`, `kind`, `scripts`, `expect.query/type`, `difficulty` written by a reviewer looking at the photo.\n"
          "- `label_status: unlabelled ...`: licence and provenance are complete, but `kind`/`scripts` are guessed from source categories and `lines` is empty.\n"

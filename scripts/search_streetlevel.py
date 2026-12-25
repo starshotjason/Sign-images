@@ -1,4 +1,5 @@
-"""Street-level imagery stage: Panoramax and KartaView, both CC BY-SA 4.0, keyless.
+"""Street-level imagery stage: Panoramax (each picture under its own licence, see licences.py) and KartaView
+(CC BY-SA 4.0), both keyless.
 
   python3 -I scripts/search_streetlevel.py probe [ISO ...]            # coverage -> cache/streetlevel/probe*.json
   python3 -I scripts/search_streetlevel.py run [--cap N] [ISO ...]    # sample, OCR-filter, crop, stage
@@ -23,6 +24,7 @@ import requests
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from countries import COUNTRIES, priority
+from licences import panoramax_licence
 from wm import UA
 from streetlevel_cities import CITIES
 
@@ -44,7 +46,7 @@ CAP = [8]                                   # crops staged per country (max); --
 STEP = 10                                   # every n-th frame along a sequence
 KV_SEQS_PER_CITY = 25                       # KartaView sequences sampled per city
 KV_RADIUS_M = 1500                          # keep KartaView frames this close to the city point
-LICENSE_URL = "https://creativecommons.org/licenses/by-sa/4.0/"
+KV_LICENSE = ("CC BY-SA 4.0", "https://creativecommons.org/licenses/by-sa/4.0/")
 
 S = requests.Session(); S.headers["User-Agent"] = UA
 _last = {}
@@ -107,13 +109,16 @@ def http_get(url, params=None, stream=False, timeout=60):
     raise RuntimeError("giving up on " + url)
 
 
-def get_json(url, params=None, cache=True):
+def get_json(url, params=None, cache=True, strict=False):
+    """The JSON reply, or None when the request failed; strict: raise Blocked instead."""
     key = hashlib.sha1((url + "?" + urlencode(sorted((params or {}).items()))).encode()).hexdigest()
     path = os.path.join(API_CACHE, key + ".json")
     if cache and os.path.exists(path):
         return json.load(open(path))
     r = http_get(url, params)
-    if r.status_code != 200: return None
+    if r.status_code != 200:
+        if strict: raise Blocked(f"{urlparse(url).hostname} (HTTP {r.status_code})")
+        return None
     d = r.json()
     json.dump(d, open(path, "w"))
     return d
@@ -148,12 +153,12 @@ def via(feature):
     return None, None
 
 
-def pmx_search(bb, collections=None, limit=100, pages=1):
+def pmx_search(bb, collections=None, limit=100, pages=1, strict=False):
     params = {"bbox": bb, "limit": limit}
     if collections: params["collections"] = ",".join(collections)
     url, out = PMX + "/search", []
     for _ in range(pages):
-        d = get_json(url, params)
+        d = get_json(url, params, strict=strict)
         if not d: break
         out += d.get("features", [])
         nxt = [l["href"] for l in d.get("links", []) if l.get("rel") == "next"]
@@ -162,10 +167,10 @@ def pmx_search(bb, collections=None, limit=100, pages=1):
     return out
 
 
-def pmx_collections(bb, pages=3):
+def pmx_collections(bb, pages=3, strict=False):
     url, params, out = PMX + "/collections", {"bbox": bb, "limit": 100}, []
     for _ in range(pages):
-        d = get_json(url, params)
+        d = get_json(url, params, strict=strict)
         if not d: break
         out += d.get("collections", [])
         nxt = [l["href"] for l in d.get("links", []) if l.get("rel") == "next"]
@@ -192,13 +197,13 @@ def probe_reachable(host):
     return ok
 
 
-def city_frames(lat, lon):
-    """Panoramax frames in a city bbox. Returns (features, {host: count})."""
+def city_frames(lat, lon, strict=False):
+    """Panoramax frames in a city bbox. Returns (features, {host: count}). strict: a failed request raises Blocked."""
     bb = bbox(lat, lon)
-    feats = pmx_search(bb, limit=100)
+    feats = pmx_search(bb, limit=100, strict=strict)
     hosts = {}
     for f in feats: hosts[hd_host(f)] = hosts.get(hd_host(f), 0) + 1
-    cols = pmx_collections(bb)
+    cols = pmx_collections(bb, strict=strict)
     extra = []
     for c in cols:
         name, href = via(c)
@@ -210,7 +215,7 @@ def city_frames(lat, lon):
     if extra:
         seen = {f["id"] for f in feats}
         for i in range(0, len(extra), 20):
-            for f in pmx_search(bb, collections=extra[i:i + 20], limit=100, pages=3):
+            for f in pmx_search(bb, collections=extra[i:i + 20], limit=100, pages=3, strict=strict):
                 if f["id"] not in seen:
                     feats.append(f); seen.add(f["id"]); hosts[hd_host(f)] = hosts.get(hd_host(f), 0) + 1
     return feats, hosts
@@ -231,6 +236,12 @@ def pmx_frame(f, city):
             "ocr_url": f["assets"]["sd"]["href"], "hd_url": f["assets"]["hd"]["href"], "raw": f}
 
 
+def pmx_published_licence(f):
+    """Licence of a picture as published: its own property, else the title of its licence link."""
+    return (f.get("properties", {}).get("license")
+            or next((l.get("title") or "" for l in f.get("links", []) if l.get("rel") == "license"), ""))
+
+
 def pmx_frames(cities, budget):
     feats = []
     for cname, lat, lon in cities:
@@ -238,8 +249,10 @@ def pmx_frames(cities, budget):
             fs, hosts = city_frames(lat, lon)
         except Blocked as e:
             print("   blocked:", e); continue
-        reach = [f for f in fs if probe_reachable(hd_host(f))]
-        print(f"   panoramax {cname}: {len(fs)} frames, reachable {len(reach)}", flush=True)
+        usable = [f for f in fs if panoramax_licence(pmx_published_licence(f))]
+        reach = [f for f in usable if probe_reachable(hd_host(f))]
+        print(f"   panoramax {cname}: {len(fs)} frames, {len(fs) - len(usable)} skipped for their licence, "
+              f"reachable {len(reach)}", flush=True)
         feats += [pmx_frame(f, cname) for f in reach]
     return sample(feats, budget)
 
@@ -266,9 +279,10 @@ def sample(frames, budget):
 
 # ------------------------------------------------------------------ KartaView
 
-def kv_nearby(lat, lon):
-    """Nearest photo of each KartaView sequence around a point (API caps radius at 500 m)."""
-    d = get_json(KV_API + "/2.0/photo/", {"lat": f"{lat:.5f}", "lng": f"{lon:.5f}", "radius": 500, "itemsPerPage": 100})
+def kv_nearby(lat, lon, strict=False):
+    """Nearest photo of each KartaView sequence around a point (API caps radius at 500 m). strict: no answer raises."""
+    d = get_json(KV_API + "/2.0/photo/", {"lat": f"{lat:.5f}", "lng": f"{lon:.5f}", "radius": 500, "itemsPerPage": 100},
+                 strict=strict)
     xs = ((d or {}).get("result") or {}).get("data") or []
     return [x for x in xs if dist_m((lat, lon), (float(x["lat"]), float(x["lng"]))) <= 600]
 
@@ -494,7 +508,7 @@ def cand_meta(fr):
         return {"title": f"Panoramax picture {fr['id']}" + (f" ({fr['city']}, {date})" if date else f" ({fr['city']})"),
                 "page_url": f"{inst_url}/#focus=pic&pic={fr['id']}",
                 "api_url": f"{PMX}/collections/{f['collection']}/items/{fr['id']}",
-                "license": p.get("license") or lic_link.get("title", ""), "license_ref": lic_link.get("href", ""),
+                "license": pmx_published_licence(f), "license_ref": lic_link.get("href", ""),
                 "author": author, "credit": f"Panoramax, instance {inst or hd_host(f)} ({inst_url})",
                 "date": date, "heading": p.get("view:azimuth")}
     x = fr["raw"]; user, country, uid = kv_user(fr["seq"])
@@ -516,6 +530,8 @@ def stage(cc, fr, img, deriv, score, texts):
     rv = os.path.join(rdir, key + ".jpg")
     if os.path.exists(dst) or os.path.exists(side): return False
     m = cand_meta(fr)
+    licence = panoramax_licence(m["license"]) if fr["src"] == "panoramax" else KV_LICENSE
+    if not licence: return False                    # never stage a picture whose licence we cannot name
     if img.info.get("_copy_from"):
         shutil.copyfile(img.info["_copy_from"], dst)
     else:
@@ -528,7 +544,7 @@ def stage(cc, fr, img, deriv, score, texts):
         "key": key, "source": fr["src"], "id": fr["id"], "sequence": fr["seq"],
         "title": m["title"], "page_url": m["page_url"], "api_url": m["api_url"],
         "original_url": fr["hd_url"],
-        "license": m["license"], "license_norm": "CC BY-SA 4.0", "license_url": LICENSE_URL,
+        "license": m["license"], "license_norm": licence[0], "license_url": licence[1],
         "license_ref": m["license_ref"], "author": m["author"], "credit": m["credit"],
         "description": (f"{'360-degree panorama' if fr['pano'] else 'Street-level picture'} on {src_name}, taken "
                         f"{m['date']} near {fr['city']} by {m['author']}, sequence {fr['seq']}, heading {m['heading']}. "
@@ -642,18 +658,19 @@ def order(only):
 def probe(only):
     out = {}
     path = os.path.join(WORK, "probe.json")
-    if os.path.exists(path): out = json.load(open(path))
+    if os.path.exists(path): out = {k: v for k, v in json.load(open(path)).items() if not any("error" in r for r in v)}
     for iso, name, _ in order(only):
         if iso in out: continue
         rec = []
         for cname, lat, lon in CITIES.get(iso, []):
             try:
-                fs, hosts = city_frames(lat, lon)
+                fs, hosts = city_frames(lat, lon, strict=True)
             except Blocked as e:
                 rec.append({"city": cname, "error": str(e)}); continue
             reach = sum(1 for f in fs if probe_reachable(hd_host(f)))
             pano = sum(1 for f in fs if pmx_is_pano(f))
             rec.append({"city": cname, "frames": len(fs), "reachable": reach, "pano": pano, "hosts": hosts})
+        if any("error" in r for r in rec): print(f"{iso} {name}: failed, left for the next run", flush=True); continue
         out[iso] = rec
         tot = sum(r.get("frames", 0) for r in rec); re_ = sum(r.get("reachable", 0) for r in rec)
         print(f"{iso} {name}: frames {tot}, reachable {re_}", flush=True)
@@ -669,7 +686,9 @@ def probe_kv(only):
         if iso in out: continue
         rec = {}
         for cname, lat, lon in CITIES.get(iso, []):
-            rec[cname] = len(kv_nearby(lat, lon))
+            try: rec[cname] = len(kv_nearby(lat, lon, strict=True))
+            except Blocked as e: rec = None; print(f"{iso} {name}: failed ({e}), left for the next run", flush=True); break
+        if rec is None: continue
         out[iso] = rec
         print(f"{iso} {name}: kartaview sequences {rec}", flush=True)
         json.dump(out, open(path, "w"), indent=1)

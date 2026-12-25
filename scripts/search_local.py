@@ -5,7 +5,7 @@ from countries import COUNTRIES, priority
 from local_terms import LOCAL, DEST, DEST_LANG
 import search_commons_lib as scl
 import requests
-from wm import UA
+from wm import UA, ApiFailure
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 OUT = os.path.join(ROOT, "cache", "candidates")
 S = requests.Session(); S.headers["User-Agent"] = UA
@@ -21,13 +21,15 @@ def openverse(q):
             time.sleep(ra + 2); continue
         if r.status_code != 200: time.sleep(20); continue
         return [scl.from_openverse(x, q) for x in r.json().get("results", [])]
-    return []
+    raise ApiFailure(f"Openverse: HTTP {r.status_code} for {q!r}")
 
 for iso, name, variants, script, income, langs in sorted(COUNTRIES, key=lambda c: -priority(c[3], c[4])):
     if iso not in LOCAL: continue
     lname, street, shop, sign = LOCAL[iso]
     path = os.path.join(OUT, iso + ".local.json")
     res = json.load(open(path)) if os.path.exists(path) else []
+    # An empty Commons result used to be noted here even when it was an API error. Commons replies are cached, so ask again.
+    res = [c for c in res if not (c.get("placeholder") and c["found_by"].startswith("local:"))]
     done = {c["found_by"] for c in res}; have = {c["id"] for c in res}
     queries = []
     if which in ("both", "openverse"):
@@ -41,7 +43,8 @@ for iso, name, variants, script, income, langs in sorted(COUNTRIES, key=lambda c
     for kind, q in queries:
         tag = ("openverse:" if kind == "ov" else "local:") + q
         if tag in done: continue
-        rs = openverse(q) if kind == "ov" else scl.commons(q, tag)
+        try: rs = openverse(q) if kind == "ov" else scl.commons(q, tag)
+        except ApiFailure as e: print(f"  {iso} {tag}: failed, left for the next run: {e}", flush=True); continue
         if rs is None: print("openverse quota exhausted", flush=True); which = "commons"; continue
         for r in rs:
             if r["id"] not in have: have.add(r["id"]); res.append(r)
