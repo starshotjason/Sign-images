@@ -1,13 +1,13 @@
-"""Rebuild the download facts that fetch() used to erase on later passes: which files are renditions, where
-each file was downloaded from, and the Flickr licence evidence. DRY RUN unless --apply is given.
+"""Rebuild the download facts that fetch() used to erase on later passes: which files are renditions, and
+where each file was downloaded from. DRY RUN unless --apply is given.
 
   python3 -I scripts/repair_sidecars.py                    # offline: which records lost their facts
-  python3 -I scripts/repair_sidecars.py --lookup           # also ask Commons and Flickr; print the full plan
+  python3 -I scripts/repair_sidecars.py --lookup           # also ask Commons; print the full plan
   python3 -I scripts/repair_sidecars.py --lookup --apply   # and write it
 
 Reads metadata only; it never downloads a photo and never writes one. --lookup makes about 25 Commons API
-requests and one Flickr page request per Flickr photo, two seconds apart. With --apply it writes
-  <root>/ocr-signs/<cc>/*.source.json      downloaded_url, derivative, flickr, openverse_id
+requests, two seconds apart. With --apply it writes
+  <root>/ocr-signs/<cc>/*.source.json      downloaded_url, derivative
   <root>/ocr-signs/**/manifest.jsonl       derivative, and the last sentence of attribution
   <root>/ocr-signs/ATTRIBUTIONS.md         the same sentence, and the heading's claim about all files
   <root>/README.md                         the counts under "Image provenance"
@@ -20,14 +20,15 @@ fetch_loop.sh and fetch_zero.sh first: a running worker may write back a record 
 A fact that cannot be established is written as not recorded, never guessed. Safe to run again, also after an
 interrupted run: manifests, credits and README counts are brought in line with the sidecars every time.
 
-Not restored in the published set: the Flickr original's own address (Flickr no longer shows it), and a photo's
-location. Coordinates found on a Flickr page go into the `flickr` block only; the run says how many there are.
+Flickr photos: Flickr's robots.txt closes its pages to this crawler, so they are not read. Lost licence evidence
+stays lost, and evidence a record still has is kept. A file over 1024 px is an original; any other whose record lost
+the answer is marked as not recorded.
 """
-import argparse, collections, datetime, glob, io, json, os, re, sys, time
+import argparse, collections, glob, io, json, os, re, sys, time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from provenance import (COMMONS_STEPS, COPIES_SENTENCE, FLICKR_OK, FLICKR_RENDITION, NOT_RECORDED, OLD_COPIES_SENTENCE,
-                        commons_urls, copy_note, openverse_url, provenance_lines)
+from provenance import (COMMONS_STEPS, COPIES_SENTENCE, NOT_RECORDED, OLD_COPIES_SENTENCE, commons_urls, copy_note,
+                        provenance_lines)
 
 UA = "StarshotBot/1.0 (+https://starshotcapital.com)"
 COMMONS_API = "https://commons.wikimedia.org/w/api.php"
@@ -43,7 +44,6 @@ def published_lost(s):
 
 def staged_lost(c):
     """Every download sets `derivative`, if only to ''; a record without it was overwritten."""
-    if c.get("source") == "openverse" and not c.get("flickr_evidence"): return True
     return c.get("source") in ("wikimedia_commons", "openverse") and c.get("derivative", NOT_RECORDED) == NOT_RECORDED
 
 def established(record, staged):
@@ -72,12 +72,10 @@ def settle_commons(width, height, size, original_url, versions):
             if f"/{width}px-" in url: return deriv, url
     return NOT_RECORDED, ""
 
-def settle_flickr(width, height, openverse_id, page):
-    """Openverse serves Flickr's 1024 px size, so a larger file is the original (its address is lost). A file of
-    that size is a rendition when Flickr lists a larger one; otherwise it may be an original this small."""
-    if max(width, height) > 1024: return "", ""
-    if page and page["largest"] > 1024: return FLICKR_RENDITION, openverse_url(openverse_id) if openverse_id else ""
-    return NOT_RECORDED, ""
+def settle_flickr(width, height):
+    """Openverse served Flickr's 1024 px size, so a larger file is the original (its address is lost). A file of
+    that size is a rendition or an original this small; the record alone does not tell which."""
+    return ("" if max(width, height) > 1024 else NOT_RECORDED), ""
 
 # ------------------------------------------------------------------ metadata from the sources
 def _get(session, url, params=None):
@@ -108,29 +106,6 @@ def commons_info(session, page_ids):
             time.sleep(2)
     return out
 
-def parse_flickr(html, url):
-    """Licence, coordinates and largest listed size from a Flickr photo page, or None if it is not one."""
-    lic = re.search(r'"license":(\d+)', html)
-    if not lic: return None
-    code = int(lic.group(1))
-    g = re.search(r'"hasGeo":true,"latitude":(-?[\d.]+),"longitude":(-?[\d.]+)', html)
-    own = re.search(r"/(\d+)/?$", url.split("?")[0])
-    sizes = re.findall(r'"displayUrl":"[^"]*?(\d+)_[0-9a-f]+_\w+\.\w+","width":(\d+),"height":(\d+)', html)
-    largest = max((max(int(w), int(h)) for pid, w, h in sizes if own and pid == own.group(1)), default=0)
-    return {"largest": largest, "open": code in FLICKR_OK, "evidence": {
-        "flickr_url": url, "flickr_license": FLICKR_OK.get(code), "flickr_license_code": code,
-        "lat": float(g.group(1)) if g else None, "lon": float(g.group(2)) if g else None,
-        "retrieved": datetime.datetime.now(datetime.timezone.utc).isoformat(),
-        "retrieved_by": "repair_sidecars.py (the evidence read at download time was overwritten)"}}
-
-def flickr_pages(session, urls):
-    out = {}
-    for u in sorted(set(urls)):
-        r = _get(session, u)
-        out[u] = parse_flickr(r.text, u) if r.status_code == 200 else None
-        time.sleep(2)
-    return out
-
 # ------------------------------------------------------------------ plan
 def load(path):
     with open(path, encoding="utf-8") as f: return json.load(f)
@@ -150,41 +125,32 @@ def find_items(root):
         if cc not in labels: labels[cc] = load(lp) if os.path.exists(lp) else {}
         items.append({"where": "published", "name": r["id"], "path": path, "source": s["source"], "key": label_key(r, labels[cc]),
                       "width": s["width"], "height": s["height"], "bytes": s["bytes"], "original_url": s["original_url"],
-                      "page_url": s["source_url"], "license": r["license"], "known": established(s, staged=False)})
+                      "known": established(s, staged=False)})
     for path in sorted(glob.glob(os.path.join(root, "staging", "*", "*.cand.json"))):
         try: c = load(path)
         except ValueError:
-            print(f"  check {os.path.relpath(path, root)}: cut short, skipped; fetch() will download the photo again"); continue
+            print(f"  check {os.path.relpath(path, root)}: cut short, skipped; fetch() will download the photo again, unless it is from Flickr"); continue
         img = path[:-len(".cand.json")] + (".png" if c.get("mime") == "image/png" else ".jpg")
         if not staged_lost(c) or not os.path.exists(img): continue
         items.append({"where": "staged", "name": os.path.relpath(path, root), "path": path, "key": c["key"],
                       "source": "commons" if c["source"] == "wikimedia_commons" else "flickr",
                       "width": c["width"], "height": c["height"], "bytes": os.path.getsize(img),
-                      "original_url": c["original_url"], "page_url": c["page_url"], "license": c.get("license_norm"),
-                      "known": established(c, staged=True)})
+                      "original_url": c["original_url"], "known": established(c, staged=True)})
     return items
 
 def plan(items, session=None):
-    """Settle each item in place: derivative, downloaded_url, evidence, and `flag` for what a person should see."""
-    infos = pages = {}
+    """Settle each item in place: derivative, downloaded_url, and `flag` for what a person should see."""
+    infos = {}
     if session:
         infos = commons_info(session, [i["key"][1:] for i in items if i["source"] == "commons" and i["key"]])
-        pages = flickr_pages(session, [i["page_url"] for i in items if i["source"] == "flickr"])
     for i in items:
-        i["evidence"], i["flag"] = None, ""
+        i["flag"] = ""
         if i["source"] == "commons":
             versions = infos.get(i["key"][1:], []) if i["key"] else []
             i["derivative"], i["downloaded_url"] = settle_commons(i["width"], i["height"], i["bytes"], i["original_url"], versions)
             if session and not versions: i["flag"] = "file no longer on Commons, or its page id is not known"
         else:
-            page = pages.get(i["page_url"])
-            i["derivative"], i["downloaded_url"] = settle_flickr(i["width"], i["height"], (i["key"] or "")[1:], page)
-            if page and page["open"]:
-                i["evidence"] = page["evidence"]
-                if page["evidence"]["flickr_license"] != i["license"]:
-                    i["flag"] = f"Flickr now says {page['evidence']['flickr_license']}, the record says {i['license']}"
-            elif page: i["flag"] = f"Flickr licence is no longer an open one (code {page['evidence']['flickr_license_code']})"
-            elif session: i["flag"] = "Flickr page is gone or unreadable"
+            i["derivative"], i["downloaded_url"] = settle_flickr(i["width"], i["height"])
         if i["known"]: i["derivative"], i["downloaded_url"] = i["known"]      # an earlier answer is never taken back
     return items
 
@@ -192,15 +158,7 @@ def plan(items, session=None):
 def sidecar_text(i):
     s = load(i["path"])
     s["downloaded_url"], s["derivative"] = i["downloaded_url"], i["derivative"]
-    if i["where"] == "published":
-        if i["evidence"]:
-            s["flickr"] = i["evidence"]
-            if i["key"]: s["openverse_id"] = i["key"][1:]
-        return json.dumps(s, ensure_ascii=False, indent=2)
-    if i["evidence"]:
-        s["flickr_evidence"] = ev = i["evidence"]
-        if ev["lat"] is not None: s["lat"], s["lon"], s["location_from"] = ev["lat"], ev["lon"], "flickr"
-    return json.dumps(s, ensure_ascii=False, indent=1)
+    return json.dumps(s, ensure_ascii=False, indent=2 if i["where"] == "published" else 1)
 
 def published_changes(root, items):
     """New text of the manifests, ATTRIBUTIONS.md and README.md: `derivative` as the sidecars will have it, and the
@@ -249,7 +207,7 @@ def write(path, text):
 def main(argv=None, session=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--root", default=os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")))
-    ap.add_argument("--lookup", action="store_true", help="ask Commons and Flickr for the facts (metadata only)")
+    ap.add_argument("--lookup", action="store_true", help="ask Commons for the facts (metadata only)")
     ap.add_argument("--apply", action="store_true", help="write the changes; needs --lookup")
     a = ap.parse_args(argv)
     if a.apply and not a.lookup: ap.error("--apply needs --lookup: without it most records could only be marked 'not recorded'")
@@ -263,9 +221,6 @@ def main(argv=None, session=None):
     for i in items:
         if i["flag"]: print(f"  check {i['name']}: {i['flag']}")
     if not a.lookup: return items
-    unplaced = sum(1 for i in items if i["where"] == "published" and i["evidence"] and i["evidence"]["lat"] is not None)
-    if unplaced: print(f"  {unplaced} published Flickr photos have coordinates on their page: kept in the sidecar's flickr block, "
-                       "`location` left as it is")
     # Everything is worked out before the first write, so a surprise in any file leaves all of them as they were.
     changes = {i["path"]: sidecar_text(i) for i in items}
     changes.update(published_changes(a.root, items))

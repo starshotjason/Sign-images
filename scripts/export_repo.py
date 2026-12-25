@@ -36,7 +36,9 @@ L.append("## Layout\n\n- `ocr-signs/manifest.jsonl`: every record. `ocr-signs/<c
 L.append("## Status of labels\n\n- `label_status: visually transcribed`: `lines`, `kind`, `scripts`, `expect.query/type`, `difficulty` written by a reviewer looking at the photo.\n"
          "- `label_status: unlabelled ...`: licence and provenance are complete, but `kind`/`scripts` are guessed from source categories and `lines` is empty.\n"
          "- **No `expect.record`/`expect.near` is map-verified yet** (`map_verification: pending`). `location` is the camera position when the source published one, never the target.\n")
-L.append("## Image provenance\n\nThis cloud crawler's IP was throttled by Wikimedia's and Flickr's original-file servers, so some files are the "
+L.append("## Image provenance\n\nFlickr's robots.txt closes its photo pages to this crawler, and a photo's licence can be confirmed only there, so the scripts "
+         "do not read those pages and no new Flickr photos are added. The Flickr photos already in the set keep their recorded source, licence and credit.\n")
+L.append("This cloud crawler's IP was throttled by Wikimedia's and Flickr's original-file servers, so some files are the "
          "sources' own published renditions rather than originals; each record's `derivative` field says exactly which (empty = byte-unmodified original):\n")
 L += provenance_lines(recs)
 L.append("\n## Coverage\n\n| Source | Photos |\n|---|---:|")
