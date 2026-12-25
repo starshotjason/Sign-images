@@ -278,7 +278,7 @@ def write_sidecar(path, c):
 
 def fetch(only):
     shard = os.environ.get("SHARD")  # "i/n": this worker takes every n-th country
-    order = sorted(COUNTRIES, key=lambda c: -priority(c[3], c[4]))
+    order = sorted(COUNTRIES, key=lambda c: -priority(c[3], c[4])); pause = False
     for idx, (iso, name, variants, script, income, langs) in enumerate(order):
         if only and iso not in only: continue
         if shard and idx % int(shard.split("/")[1]) != int(shard.split("/")[0]): continue
@@ -294,7 +294,7 @@ def fetch(only):
         cc = iso.lower(); sdir = os.path.join(STAGE, cc); rdir = os.path.join(REVIEW, cc)
         os.makedirs(sdir, exist_ok=True); os.makedirs(rdir, exist_ok=True)
         rejected = {k for k, v in load_labels(cc).items() if not v.get("accept", True)} | load_bad(cc)
-        per_author, got, pause = {}, 0, False
+        per_author, got = {}, 0
         for c in pool:
             if got >= n: break
             if c["key"] in rejected: continue
