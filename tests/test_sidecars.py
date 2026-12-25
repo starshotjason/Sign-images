@@ -89,10 +89,20 @@ def test_new_flickr_candidates_are_left_out_and_counted(bs, capsys):
     assert "; 2 new Flickr candidates left out" in capsys.readouterr().out
 
 
-def test_flickr_photo_without_a_usable_record_is_left_alone(bs):
+@pytest.mark.parametrize("size", [(1024, 768), (900, 700)])
+def test_staged_flickr_photo_is_never_removed(bs, monkeypatch, size):
+    """It cannot be downloaded again, so a full disk or a bad copy must not cost us the photo."""
+    first = stage_flickr(bs); Image.new("RGB", size).save(photo(bs), "JPEG"); data = open(photo(bs), "rb").read()
+    def full(*a): raise OSError("No space left on device")
+    monkeypatch.setattr(bs, "review_copy", full); ranked(bs, FLICKR); bs.fetch({"AO"})
+    assert open(photo(bs), "rb").read() == data and json.load(open(side(bs, "f0a-1b"))) == first
+
+
+def test_flickr_photo_without_a_usable_record_is_left_alone(bs, capsys):
     stage_flickr(bs); open(side(bs, "f0a-1b"), "w").write('{"key": "f0a')
     ranked(bs, FLICKR); bs.fetch({"AO"})
     assert os.path.exists(photo(bs)) and open(side(bs, "f0a-1b")).read() == '{"key": "f0a' and not bs.downloads
+    out = capsys.readouterr().out; assert "no usable record" in out and "left out" not in out
 
 
 def test_later_pass_still_refreshes_ranking_fields(bs):

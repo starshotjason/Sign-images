@@ -129,7 +129,7 @@ def find_items(root):
     for path in sorted(glob.glob(os.path.join(root, "staging", "*", "*.cand.json"))):
         try: c = load(path)
         except ValueError:
-            print(f"  check {os.path.relpath(path, root)}: cut short, skipped; fetch() will download the photo again"); continue
+            print(f"  check {os.path.relpath(path, root)}: cut short, skipped; fetch() will download the photo again, unless it is from Flickr"); continue
         img = path[:-len(".cand.json")] + (".png" if c.get("mime") == "image/png" else ".jpg")
         if not staged_lost(c) or not os.path.exists(img): continue
         items.append({"where": "staged", "name": os.path.relpath(path, root), "path": path, "key": c["key"],

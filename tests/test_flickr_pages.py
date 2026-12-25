@@ -1,6 +1,6 @@
 """Flickr's robots.txt closes www.flickr.com to this crawler. Every script that uses the network runs here against a
 made-up web whose search results point at Flickr pages; asking for one of those pages fails the test."""
-import io, json, os, re, runpy, sys
+import ast, io, json, os, re, runpy, sys
 from urllib.parse import parse_qs, urlparse
 import pytest, requests
 from PIL import Image
@@ -60,6 +60,7 @@ def collect(web):
 
 def streetlevel(web):
     web.run("search_streetlevel.py", "probe"); web.run("search_streetlevel.py", "probe_kv")
+    web.run("search_streetlevel.py", "run")
 
 def repair(web):
     st = web.root / "staging" / "er"; st.mkdir(parents=True)
@@ -75,11 +76,22 @@ RUNS = {"find_categories.py": collect, "search_commons.py": collect, "search_ope
         "wm.py": collect, "search_commons_lib.py": collect}       # the last two are libraries the searches use
 
 
+NETWORK = {"requests", "urllib.request", "urllib3", "http.client", "httpx", "aiohttp", "socket", "ftplib", "pycurl", "wm", "search_commons_lib"}
+
+def imported(tree):
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Import): yield from (a.name for a in n.names)
+        if isinstance(n, ast.ImportFrom): yield n.module; yield from (f"{n.module}.{a.name}" for a in n.names)
+
 def test_every_script_that_uses_the_network_is_run_here():
-    text = {f: open(os.path.join(SCRIPTS, f), encoding="utf-8").read() for f in os.listdir(SCRIPTS) if f.endswith((".py", ".sh"))}
-    net = re.compile(r"^\s*(?:import|from)\b.*\b(?:requests|urllib\.request|http\.client|httpx|aiohttp|socket|wm|search_commons_lib)\b|\b(?:curl|wget)\b", re.M)
-    assert {f for f, t in text.items() if net.search(t)} == set(RUNS)
-    assert not [f for f, t in text.items() if re.search(r"https?://[\w.]*\bflickr\.com", t)]
+    text = {f: open(os.path.join(SCRIPTS, f), encoding="utf-8").read() for f in os.listdir(SCRIPTS)}
+    trees = {f: ast.parse(t) for f, t in text.items() if f.endswith(".py")}
+    assert {f for f, t in trees.items() if NETWORK & set(imported(t))} == set(RUNS)
+    assert not [f for f, t in text.items() if f not in trees and re.search(r"curl|wget|flickr\.com", t)]
+    # The one mention of the site in the code is the check that recognises a Flickr candidate.
+    named = [(f, n.value) for f, t in trees.items() for n in ast.walk(t)
+             if isinstance(n, ast.Constant) and isinstance(n.value, str) and "flickr.com" in n.value]
+    assert named == [("build_set.py", "flickr.com")]
 
 
 @pytest.mark.parametrize("run", [collect, streetlevel, repair])

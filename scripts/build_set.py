@@ -300,7 +300,8 @@ def fetch(only):
             elif c["source"] != "wikimedia_commons":
                 # Openverse: only its Flickr items were ever used (others are stock/aggregators). The licence can be
                 # confirmed only on the photo's page, and Flickr's robots.txt closes its pages to this crawler.
-                if c.get("provider") in (None, "flickr") and "flickr.com" in (c.get("page_url") or ""): unconfirmed += 1
+                if os.path.exists(dst): print(f"   {iso}: {c['key']} has no usable record; photo left as it is", flush=True)
+                elif c.get("provider") in (None, "flickr") and "flickr.com" in (c.get("page_url") or ""): unconfirmed += 1
                 continue
             else:                                 # no photo yet, or a photo without a record: download it
                 if pause: time.sleep(4)           # between downloads, not between a photo and its record
@@ -313,15 +314,20 @@ def fetch(only):
                         c["downloaded_url"] = url; c["derivative"] = deriv; break
                 else: continue
                 pause = True
+            again = c["source"] == "wikimedia_commons"      # a Flickr photo cannot be downloaded again: never remove it
             try:
                 from PIL import Image
                 with Image.open(dst) as im: w, h = im.size
-                if max(w, h) < 1000: os.remove(dst); continue
+                if max(w, h) < 1000:
+                    if again: os.remove(dst)
+                    continue
                 c["width"], c["height"] = w, h
                 rv = os.path.join(rdir, c["key"] + ".jpg")
                 if not os.path.exists(rv): review_copy(dst, rv)
             except Exception as e:
-                print("   bad image", dst, e); os.remove(dst); continue
+                print("   bad image", dst, e, "" if again else "(kept)")
+                if again: os.remove(dst)
+                continue
             write_sidecar(side, c)
             per_author[a] = per_author.get(a, 0) + 1; got += 1
         print(f"{iso} {name}: staged {got}/{n}" + (f"; {unconfirmed} new Flickr candidates left out (licence not confirmed)" if unconfirmed else ""), flush=True)
@@ -385,7 +391,7 @@ def assemble():
         for f in os.listdir(sdir):
             if f.endswith(".cand.json"):
                 c = load_sidecar(os.path.join(sdir, f))
-                if c is None: print(f"   {iso}: skipping {f} (record cut short; fetch downloads the photo again)"); continue
+                if c is None: print(f"   {iso}: skipping {f} (record cut short; fetch downloads the photo again, unless it is from Flickr)"); continue
                 lab = labels.get(c["key"])
                 if lab is not None and not lab.get("accept", True): continue
                 if c["source"] == "panoramax" and not panoramax_licence(c.get("license")):
