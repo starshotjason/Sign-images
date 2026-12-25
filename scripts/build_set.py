@@ -14,6 +14,7 @@ import requests
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from countries import COUNTRIES, priority, target
 from wm import UA
+from licences import panoramax_licence
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 CAND = os.path.join(ROOT, "cache", "candidates")
@@ -409,6 +410,8 @@ def assemble():
                 c = json.load(open(os.path.join(sdir, f)))
                 lab = labels.get(c["key"])
                 if lab is not None and not lab.get("accept", True): continue
+                if c["source"] == "panoramax" and not panoramax_licence(c.get("license")):
+                    print(f"   {iso}: dropping {c['key']} (licence {c.get('license')!r} is not on the list)"); continue
                 if geo_mismatch(iso, c): print(f"   {iso}: dropping {c['key']} (camera location outside the country)"); continue
                 if is_labelled and lab is None: continue         # priority countries: reviewed photos only
                 staged.append((c, lab))
@@ -419,6 +422,8 @@ def assemble():
         recs = []
         for i, (c, lab) in enumerate(staged, 1):
             ext = ".png" if c.get("mime") == "image/png" else ".jpg"
+            if c["source"] == "panoramax":           # sidecars staged before licences.py say CC BY-SA 4.0 for every picture
+                c["license_norm"], c["license_url"] = panoramax_licence(c.get("license"))
             rid = f"{cc}-{5000 + i}"; fn = rid + ext
             src = os.path.join(sdir, c["key"] + ext); data = open(src, "rb").read()
             dst = os.path.join(odir, fn)

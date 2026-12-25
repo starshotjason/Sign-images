@@ -1,4 +1,5 @@
-"""Street-level imagery stage: Panoramax and KartaView, both CC BY-SA 4.0, keyless.
+"""Street-level imagery stage: Panoramax (each picture under its own licence, see licences.py) and KartaView
+(CC BY-SA 4.0), both keyless.
 
   python3 -I scripts/search_streetlevel.py probe [ISO ...]            # coverage -> cache/streetlevel/probe*.json
   python3 -I scripts/search_streetlevel.py run [--cap N] [ISO ...]    # sample, OCR-filter, crop, stage
@@ -23,6 +24,7 @@ import requests
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from countries import COUNTRIES, priority
+from licences import panoramax_licence
 from wm import UA
 from streetlevel_cities import CITIES
 
@@ -44,7 +46,7 @@ CAP = [8]                                   # crops staged per country (max); --
 STEP = 10                                   # every n-th frame along a sequence
 KV_SEQS_PER_CITY = 25                       # KartaView sequences sampled per city
 KV_RADIUS_M = 1500                          # keep KartaView frames this close to the city point
-LICENSE_URL = "https://creativecommons.org/licenses/by-sa/4.0/"
+KV_LICENSE = ("CC BY-SA 4.0", "https://creativecommons.org/licenses/by-sa/4.0/")
 
 S = requests.Session(); S.headers["User-Agent"] = UA
 _last = {}
@@ -231,6 +233,15 @@ def pmx_frame(f, city):
             "ocr_url": f["assets"]["sd"]["href"], "hd_url": f["assets"]["hd"]["href"], "raw": f}
 
 
+def pmx_published_licence(f):
+    """Licence id of a picture: its own property, else the '(<id>)' in the title of its licence link."""
+    lic = f.get("properties", {}).get("license")
+    if lic: return lic
+    title = next((l.get("title") or "" for l in f.get("links", []) if l.get("rel") == "license"), "")
+    m = re.search(r"\(([^()]+)\)\s*$", title)
+    return m.group(1) if m else title
+
+
 def pmx_frames(cities, budget):
     feats = []
     for cname, lat, lon in cities:
@@ -238,8 +249,10 @@ def pmx_frames(cities, budget):
             fs, hosts = city_frames(lat, lon)
         except Blocked as e:
             print("   blocked:", e); continue
-        reach = [f for f in fs if probe_reachable(hd_host(f))]
-        print(f"   panoramax {cname}: {len(fs)} frames, reachable {len(reach)}", flush=True)
+        usable = [f for f in fs if panoramax_licence(pmx_published_licence(f))]
+        reach = [f for f in usable if probe_reachable(hd_host(f))]
+        print(f"   panoramax {cname}: {len(fs)} frames, {len(fs) - len(usable)} skipped for their licence, "
+              f"reachable {len(reach)}", flush=True)
         feats += [pmx_frame(f, cname) for f in reach]
     return sample(feats, budget)
 
@@ -494,7 +507,7 @@ def cand_meta(fr):
         return {"title": f"Panoramax picture {fr['id']}" + (f" ({fr['city']}, {date})" if date else f" ({fr['city']})"),
                 "page_url": f"{inst_url}/#focus=pic&pic={fr['id']}",
                 "api_url": f"{PMX}/collections/{f['collection']}/items/{fr['id']}",
-                "license": p.get("license") or lic_link.get("title", ""), "license_ref": lic_link.get("href", ""),
+                "license": pmx_published_licence(f), "license_ref": lic_link.get("href", ""),
                 "author": author, "credit": f"Panoramax, instance {inst or hd_host(f)} ({inst_url})",
                 "date": date, "heading": p.get("view:azimuth")}
     x = fr["raw"]; user, country, uid = kv_user(fr["seq"])
@@ -516,6 +529,8 @@ def stage(cc, fr, img, deriv, score, texts):
     rv = os.path.join(rdir, key + ".jpg")
     if os.path.exists(dst) or os.path.exists(side): return False
     m = cand_meta(fr)
+    licence = panoramax_licence(m["license"]) if fr["src"] == "panoramax" else KV_LICENSE
+    if not licence: return False                    # never stage a picture whose licence we cannot name
     if img.info.get("_copy_from"):
         shutil.copyfile(img.info["_copy_from"], dst)
     else:
@@ -528,7 +543,7 @@ def stage(cc, fr, img, deriv, score, texts):
         "key": key, "source": fr["src"], "id": fr["id"], "sequence": fr["seq"],
         "title": m["title"], "page_url": m["page_url"], "api_url": m["api_url"],
         "original_url": fr["hd_url"],
-        "license": m["license"], "license_norm": "CC BY-SA 4.0", "license_url": LICENSE_URL,
+        "license": m["license"], "license_norm": licence[0], "license_url": licence[1],
         "license_ref": m["license_ref"], "author": m["author"], "credit": m["credit"],
         "description": (f"{'360-degree panorama' if fr['pano'] else 'Street-level picture'} on {src_name}, taken "
                         f"{m['date']} near {fr['city']} by {m['author']}, sequence {fr['seq']}, heading {m['heading']}. "
