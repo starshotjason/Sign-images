@@ -84,10 +84,12 @@ def imported(tree):
         if isinstance(n, ast.ImportFrom): yield n.module; yield from (f"{n.module}.{a.name}" for a in n.names)
 
 def test_every_script_that_uses_the_network_is_run_here():
-    text = {f: open(os.path.join(SCRIPTS, f), encoding="utf-8").read() for f in os.listdir(SCRIPTS)}
+    text = {f: open(os.path.join(SCRIPTS, f), encoding="utf-8").read() for f in os.listdir(SCRIPTS) if f.endswith((".py", ".sh"))}
     trees = {f: ast.parse(t) for f, t in text.items() if f.endswith(".py")}
-    assert {f for f, t in trees.items() if NETWORK & set(imported(t))} == set(RUNS)
-    assert not [f for f, t in text.items() if f not in trees and re.search(r"curl|wget|flickr\.com", t)]
+    def networked(tree): return any(name == m or name.startswith(m + ".") for name in imported(tree) for m in NETWORK)
+    assert {f for f, t in trees.items() if networked(t)} == set(RUNS)
+    assert not [f for f, t in text.items() if re.search(r"\b(curl|wget)\b", t)]
+    assert not [f for f, t in text.items() if f not in trees and "flickr.com" in t]
     # The one mention of the site in the code is the check that recognises a Flickr candidate.
     named = [(f, n.value) for f, t in trees.items() for n in ast.walk(t)
              if isinstance(n, ast.Constant) and isinstance(n.value, str) and "flickr.com" in n.value]
