@@ -59,7 +59,7 @@ def test_assemble_corrects_pictures_staged_with_the_old_label(sl, project, monke
     bs = project.load("build_set")
     monkeypatch.setattr(bs, "load_regions", lambda: []); monkeypatch.setattr(bs, "geo_mismatch", lambda iso, c: False)
     for pid, published in (("e" * 12, "etalab-2.0"), ("f" * 12, "CC-BY-SA-4.0"), ("9" * 12, "CC-BY-SA-4.0")):
-        _, c = staged(sl, feature(pid, published))
+        _, c = staged(sl, feature(pid, published, link="License for this object"))
         c.update(license_norm="CC BY-SA 4.0", license_url="https://creativecommons.org/licenses/by-sa/4.0/")
         if pid[0] == "9": c["license"] = "CC-BY-NC-4.0"
         json.dump(c, open(os.path.join(sl.STAGE, "fr", c["key"] + ".cand.json"), "w"))
@@ -68,5 +68,22 @@ def test_assemble_corrects_pictures_staged_with_the_old_label(sl, project, monke
     assert set(recs) == {"e" * 12, "f" * 12}                      # the third one's licence is not on the list
     r = recs["e" * 12]
     assert r["license"] == "Licence Ouverte 2.0" and "etalab" in r["license_url"]
+    side = json.load(open(os.path.join(bs.OUT, r["file"] + ".source.json")))
+    assert side["license_as_published"] == "etalab-2.0" and side["license_url_as_published"] == "https://p.example/licence"
     assert ", Licence Ouverte 2.0, via Panoramax" in r["attribution"] and r["license_url"] in r["attribution"]
     assert recs["f" * 12]["license"] == "CC BY-SA 4.0"
+
+
+def test_old_sidecar_with_a_link_title_is_understood(project):
+    f = project.load("licences").panoramax_licence
+    assert f("License for this object (CC-BY-SA-4.0)")[0] == "CC BY-SA 4.0" and f("License for this object (CC-BY-NC-4.0)") is None
+
+
+def test_probe_does_not_save_a_failed_country(sl, monkeypatch):
+    def blocked(*a): raise sl.Blocked("p.example")
+    monkeypatch.setattr(sl, "city_frames", blocked); sl.probe({"FR"})
+    monkeypatch.setattr(sl, "get_json", lambda *a, **k: None); sl.probe_kv({"FR"})
+    for name in ("probe.json", "probe_kv.json"):
+        p = os.path.join(sl.WORK, name); assert not os.path.exists(p) or "FR" not in json.load(open(p))
+    monkeypatch.setattr(sl, "city_frames", lambda lat, lon: ([], {})); sl.probe({"FR"})
+    assert "FR" in json.load(open(os.path.join(sl.WORK, "probe.json")))

@@ -470,7 +470,7 @@ def assemble():
             }
             if loc: rec["notes"] = (rec["notes"] + " " if rec["notes"] else "") + "location is where the photo was taken (Commons camera coordinates), not the target."
             ev = {"source": rec["source"], "source_url": c["page_url"], "original_url": c["original_url"],
-                  "license_as_published": c.get("license"), "license_url_as_published": c.get("license_url"),
+                  "license_as_published": c.get("license"), "license_url_as_published": (c.get("license_ref") if c["source"] == "panoramax" else "") or c.get("license_url"),
                   "author_as_published": c.get("author"), "credit_as_published": c.get("credit"),
                   "title": c["title"], "description": c.get("description"), "date": c.get("date"),
                   "categories": c["categories"], "camera_location": loc, "found_by": c.get("found_by"),

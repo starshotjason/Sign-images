@@ -234,12 +234,9 @@ def pmx_frame(f, city):
 
 
 def pmx_published_licence(f):
-    """Licence id of a picture: its own property, else the '(<id>)' in the title of its licence link."""
-    lic = f.get("properties", {}).get("license")
-    if lic: return lic
-    title = next((l.get("title") or "" for l in f.get("links", []) if l.get("rel") == "license"), "")
-    m = re.search(r"\(([^()]+)\)\s*$", title)
-    return m.group(1) if m else title
+    """Licence of a picture as published: its own property, else the title of its licence link."""
+    return (f.get("properties", {}).get("license")
+            or next((l.get("title") or "" for l in f.get("links", []) if l.get("rel") == "license"), ""))
 
 
 def pmx_frames(cities, budget):
@@ -279,9 +276,10 @@ def sample(frames, budget):
 
 # ------------------------------------------------------------------ KartaView
 
-def kv_nearby(lat, lon):
-    """Nearest photo of each KartaView sequence around a point (API caps radius at 500 m)."""
+def kv_nearby(lat, lon, strict=False):
+    """Nearest photo of each KartaView sequence around a point (API caps radius at 500 m). strict: no answer raises."""
     d = get_json(KV_API + "/2.0/photo/", {"lat": f"{lat:.5f}", "lng": f"{lon:.5f}", "radius": 500, "itemsPerPage": 100})
+    if d is None and strict: raise Blocked("KartaView did not answer")
     xs = ((d or {}).get("result") or {}).get("data") or []
     return [x for x in xs if dist_m((lat, lon), (float(x["lat"]), float(x["lng"]))) <= 600]
 
@@ -669,6 +667,7 @@ def probe(only):
             reach = sum(1 for f in fs if probe_reachable(hd_host(f)))
             pano = sum(1 for f in fs if pmx_is_pano(f))
             rec.append({"city": cname, "frames": len(fs), "reachable": reach, "pano": pano, "hosts": hosts})
+        if any("error" in r for r in rec): print(f"{iso} {name}: failed, left for the next run", flush=True); continue
         out[iso] = rec
         tot = sum(r.get("frames", 0) for r in rec); re_ = sum(r.get("reachable", 0) for r in rec)
         print(f"{iso} {name}: frames {tot}, reachable {re_}", flush=True)
@@ -684,7 +683,9 @@ def probe_kv(only):
         if iso in out: continue
         rec = {}
         for cname, lat, lon in CITIES.get(iso, []):
-            rec[cname] = len(kv_nearby(lat, lon))
+            try: rec[cname] = len(kv_nearby(lat, lon, strict=True))
+            except Blocked as e: rec = None; print(f"{iso} {name}: failed ({e}), left for the next run", flush=True); break
+        if rec is None: continue
         out[iso] = rec
         print(f"{iso} {name}: kartaview sequences {rec}", flush=True)
         json.dump(out, open(path, "w"), indent=1)
