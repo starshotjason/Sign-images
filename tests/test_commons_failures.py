@@ -4,8 +4,13 @@ import json, os, sys
 import pytest
 
 ERROR = {"error": {"code": "readonly", "info": "The wiki is read-only"}}
-DEEPCAT = {"batchcomplete": True, "warnings": {"search": {"warnings": "Deep category query timed out"}}}
+# Texts of CirrusSearch's deepcat warnings. A failed lookup returns the files of the top category; a category with
+# too many subcategories always gets this answer.
+FAILED = {"search": {"warnings": "Deep category search SPARQL query failed"}}
+TIMEOUT = {"search": {"warnings": "Deep category search timed out. Most likely the category has too many subcategories"}}
+TOO_MANY = {"search": {"warnings": "Deep category query returned too many categories. Only a subset of categories has been applied."}}
 EMPTY = {"batchcomplete": True}
+DEEPCAT = dict(EMPTY, warnings=FAILED)
 
 
 def pages(*ids):
@@ -42,7 +47,7 @@ def commons(project, monkeypatch):
     return Commons
 
 
-@pytest.mark.parametrize("bad", [ERROR, DEEPCAT, Reply(None)])
+@pytest.mark.parametrize("bad", [ERROR, DEEPCAT, dict(pages(1), warnings=TIMEOUT), Reply(None), Reply({}, 503)])
 def test_failed_reply_is_raised_and_not_cached(commons, bad):
     commons.reply = lambda p: bad
     with pytest.raises(commons.failure_type): commons.api({"q": "1"})
@@ -62,14 +67,13 @@ def test_error_cached_by_an_older_version_is_asked_again(commons):
     assert commons.api({"q": "1"}) == pages(1)
 
 
-@pytest.mark.parametrize("good", [EMPTY, dict(pages(1), warnings=DEEPCAT["warnings"])])
+@pytest.mark.parametrize("good", [EMPTY, dict(pages(1), warnings=TOO_MANY), dict(EMPTY, warnings=TOO_MANY)])
 def test_true_results_are_cached(commons, good):
-    """Nothing found without a warning is a result, and so are pages that come with one."""
     commons.reply = lambda p: good
     assert commons.api({"q": "1"}) == commons.api({"q": "1"}) == good and len(commons.asked) == 1
 
 
-@pytest.mark.parametrize("bad", [ERROR, DEEPCAT])
+@pytest.mark.parametrize("bad", [ERROR, DEEPCAT, Reply({}, 503)])
 def test_country_with_a_failed_query_is_completed_by_the_next_run(commons, bad):
     commons.reply = lambda p: bad if "deepcat" in p["gsrsearch"] else pages(7)
     with pytest.raises(SystemExit, match="AO"): commons.run("search_commons", "AO")
@@ -110,3 +114,23 @@ def test_openverse_failure_is_not_noted_as_an_empty_result(commons, monkeypatch,
     monkeypatch.setenv("WHICH", "commons"); sl = commons.run("search_local")
     monkeypatch.setattr(sl.S, "get", lambda *a, **k: Reply({}, 502))
     with pytest.raises(commons.failure_type): sl.openverse("rua Angola")
+
+
+def test_files_of_a_failed_lookup_are_used_but_the_query_is_asked_again(commons):
+    commons.reply = lambda p: dict(pages(1), warnings=TIMEOUT) if "deepcat" in p["gsrsearch"] else pages(7)
+    with pytest.raises(SystemExit): commons.run("search_commons", "AO")
+    assert commons.candidates() == {1, 7}
+    commons.reply = lambda p: pages(1, 2); commons.asked.clear(); commons.run("search_commons", "AO")
+    assert commons.candidates() == {1, 2, 7} and len(commons.asked) == 1
+
+
+def test_run_stops_when_nothing_is_answered(commons):
+    commons.reply = lambda p: Reply({}, 503)
+    with pytest.raises(RuntimeError, match="5 queries in a row"): commons.run("search_commons")
+    assert len(commons.asked) == 5 * 12
+
+
+def test_failed_lookups_alone_do_not_stop_the_run(commons):
+    commons.reply = lambda p: dict(pages(1), warnings=TIMEOUT)
+    for q in range(8):
+        with pytest.raises(commons.failure_type): commons.api({"q": q})

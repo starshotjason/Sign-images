@@ -13,6 +13,10 @@ def run(query, how, limit=50, offset=0):
          "coprimary": "all"}
     if offset: p["gsroffset"] = str(offset)
     d = api(p)
+    return records(d, how), d.get("warnings")
+
+def records(d, how):
+    """Candidate records of the files in a search reply."""
     res = []
     for pg in d.get("query", {}).get("pages", []):
         ii = (pg.get("imageinfo") or [{}])[0]
@@ -34,7 +38,7 @@ def run(query, how, limit=50, offset=0):
             "categories": [c["title"][9:] for c in pg.get("categories", [])],
             "found_by": how,
         })
-    return res, d.get("warnings")
+    return res
 
 
 def commons(query, how):

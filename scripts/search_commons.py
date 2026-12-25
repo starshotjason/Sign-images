@@ -2,11 +2,12 @@
 plus keyword fallbacks. Writes cache/candidates/<ISO>.json (one record per file).
 
 Every run goes through every country: replies come from cache/api, so only queries that failed or are new
-reach Commons. A country with a failed query keeps the candidates it already had, and the run exits 1."""
+reach Commons. A country with a failed query keeps the candidates it already had, and the run exits 1. A category too large for
+Commons to look up in time fails on every run; its country then has the files of the top category."""
 import json, os, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from countries import COUNTRIES, priority, target
-from search_commons_lib import run
+from search_commons_lib import records, run
 from wm import ApiFailure
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
@@ -23,7 +24,7 @@ for iso, name, variants, script, income, langs in sorted(COUNTRIES, key=lambda c
     tgt = target(script, income); cands = {}; failed = []
     def search(query, how, offset=0):
         try: rs, warnings = run(query, how, offset=offset)
-        except ApiFailure as e: failed.append(f"{how}: {e}"); return []
+        except ApiFailure as e: failed.append(f"{how}: {e}"); rs, warnings = records(e.reply or {}, how), None
         if (warnings or {}).get("search"): print(f"  {iso} {how}: {warnings['search']}", flush=True)
         for r in rs: cands.setdefault(r["id"], r)
         return rs
