@@ -234,7 +234,9 @@ def get(url, path, patient=True):
         try:
             r = S.get(url, timeout=120)
             if r.status_code == 200 and len(r.content) > 10000:
-                open(path, "wb").write(r.content); return r.content
+                tmp = f"{path}.{os.getpid()}.tmp"      # another worker must never see half a photo
+                with open(tmp, "wb") as f: f.write(r.content)
+                os.replace(tmp, path); return r.content
             if r.status_code in (429, 503):
                 ra = int(r.headers.get("retry-after") or 30)
                 if wm:  # Wikimedia media: never wait in-line; skip Commons-native files for a while
@@ -292,7 +294,7 @@ def fetch(only):
         cc = iso.lower(); sdir = os.path.join(STAGE, cc); rdir = os.path.join(REVIEW, cc)
         os.makedirs(sdir, exist_ok=True); os.makedirs(rdir, exist_ok=True)
         rejected = {k for k, v in load_labels(cc).items() if not v.get("accept", True)} | load_bad(cc)
-        per_author, got = {}, 0
+        per_author, got, pause = {}, 0, False
         for c in pool:
             if got >= n: break
             if c["key"] in rejected: continue
@@ -304,6 +306,8 @@ def fetch(only):
             if old is not None:
                 keep_download_facts(c, old)
             else:                                 # no photo yet, or a photo without a record: download it
+                if pause: time.sleep(4)           # between downloads, not between a photo and its record
+                pause = False
                 if c["source"] == "wikimedia_commons":
                     ok = False
                     urls = commons_urls(c)
@@ -342,7 +346,7 @@ def fetch(only):
                         if not get(pu, dst): continue
                         c["downloaded_url"] = pu
                         c["derivative"] = FLICKR_RENDITION
-                time.sleep(4)
+                pause = True
             try:
                 from PIL import Image
                 with Image.open(dst) as im: w, h = im.size
@@ -414,7 +418,8 @@ def assemble():
         staged = []
         for f in os.listdir(sdir):
             if f.endswith(".cand.json"):
-                c = json.load(open(os.path.join(sdir, f)))
+                c = load_sidecar(os.path.join(sdir, f))
+                if c is None: print(f"   {iso}: skipping {f} (record cut short; fetch downloads the photo again)"); continue
                 lab = labels.get(c["key"])
                 if lab is not None and not lab.get("accept", True): continue
                 if geo_mismatch(iso, c): print(f"   {iso}: dropping {c['key']} (camera location outside the country)"); continue

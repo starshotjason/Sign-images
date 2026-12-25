@@ -23,16 +23,18 @@ class Reply:
 
 class Session:
     """Commons: 11 and 12 are larger than our copy, 13 is our copy, 14 is gone. Flickr: see page()."""
-    def __init__(self): self.calls, self.error = [], None
+    def __init__(self): self.calls, self.error, self.flickr = [], None, {}
     def get(self, url, params=None, timeout=None):
         self.calls.append(url)
         if "api.php" in url:
             if self.error: return Reply({"error": {"code": self.error}})
             info = {"11": (4000, 3000, 9), "12": (2560, 1920, 9), "13": (1024, 768, 500), "15": (4000, 3000, 9)}
+            assert params["iilimit"] == "50"                    # the whole history, not only the current version
             return Reply({"query": {"pages": [
                 {"pageid": int(i), "imageinfo": [dict(zip(("width", "height", "size"), info[i]))]} if i in info
                 else {"pageid": int(i), "missing": True} for i in params["pageids"].split("|")]}})
         pid = url.rsplit("/", 1)[1]
+        if pid in self.flickr: return self.flickr[pid]
         return {"21": Reply(page(21, 2048)), "22": Reply(page(22, 1024)), "23": Reply(page(23, 2048, licence=0)),
                 "24": Reply("", 404)}[pid]
 
@@ -55,7 +57,7 @@ def made(project, monkeypatch):
         n = key.split("-")[-1].lstrip("cfp")
         orig = f"{UP}S{n}.jpg{Q}" if src == "commons" else f"https://live.staticflickr.com/1/{n}_aa_b.jpg"
         url = f"https://thumb.example/1920px-S{n}.jpg" if deriv else orig
-        lines, notes = [{"text": rid, "lang": "pt"}], "A plate."
+        lines, notes = [{"text": rid + "\u2028", "lang": "pt"}], "A plate."
         labels[key] = {"accept": True, "lines": lines, "notes": notes}
         rec = {"id": rid, "file": f"ao/{rid}.jpg", "source": src, "license": "CC BY 2.0", "country": "AO", "lines": lines,
                "notes": notes + " " + rs.CAMERA_NOTE, "derivative": deriv,
@@ -68,7 +70,7 @@ def made(project, monkeypatch):
     (base / "manifest.jsonl").write_text(text); (base / "ao" / "manifest.jsonl").write_text(text)
     (base / "ATTRIBUTIONS.md").write_text("# Photo attributions\n\n" + prov.OLD_COPIES_SENTENCE + "\n" + "".join(
         f"\n## {r['id']}\n\nFile: [{r['file']}]({r['file']})\n\n{r['attribution']}\n" for r in recs))
-    (root / "README.md").write_text("# T\n\n" + "\n".join(prov.provenance_lines(recs)) + "\n\n## Coverage\n")
+    (root / "README.md").write_text("# T\n\n## Image provenance\n\nSome are renditions:\n\n" + "\n".join(prov.provenance_lines(recs)) + "\n\n## Coverage\n")
     (root / "labels").mkdir(exist_ok=True); (root / "labels" / "ao.json").write_text(json.dumps(labels))
     # the crawl machine's staging folder: one overwritten record, one good one
     st = root / "staging" / "ao"; st.mkdir(parents=True)
@@ -76,7 +78,7 @@ def made(project, monkeypatch):
         (st / f"{key}.jpg").write_bytes(b"x" * 500)
         (st / f"{key}.cand.json").write_text(json.dumps(dict({"key": key, "source": "wikimedia_commons", "page_url": "p",
             "original_url": f"{UP}S{key[1:]}.jpg{Q}", "width": 1920, "height": 1440, "license_norm": "CC BY 4.0"}, **extra)))
-    rs.root = root; rs.args = ["--root", str(root)]
+    rs.root = root; rs.args = ["--root", str(root)]; rs.before = snapshot(root)
     return rs
 
 
@@ -120,7 +122,7 @@ def test_apply_restores_facts_and_never_guesses(made, capsys):
     assert "ao-5008: Flickr licence is no longer an open one" in out and "ao-5004: file no longer on Commons" in out
 
     after = snapshot(made.root); base = made.root / "ocr-signs"
-    recs = {json.loads(l)["id"]: json.loads(l) for l in (base / "manifest.jsonl").read_text().splitlines()}
+    recs = {json.loads(l)["id"]: json.loads(l) for l in (base / "manifest.jsonl").read_text().split("\n")[:-1]}
     assert after["ocr-signs/manifest.jsonl"] == after["ocr-signs/ao/manifest.jsonl"]
     credits = (base / "ATTRIBUTIONS.md").read_text()
     for rid, r in recs.items():
@@ -167,3 +169,60 @@ def test_label_key_refuses_an_ambiguous_match(made):
     rec = {"source": "commons", "lines": [{"text": "A"}], "notes": ""}
     one = {"accept": True, "lines": [{"text": "A"}], "notes": ""}
     assert made.label_key(rec, {"c1": one}) == "c1" and made.label_key(rec, {"c1": one, "c2": one}) is None
+
+
+APPLY = ["--lookup", "--apply"]
+
+def test_interrupted_run_is_completed_by_the_next(made, monkeypatch):
+    whole = made.main(made.args + APPLY, session=Session()) and snapshot(made.root)
+    for p, b in made.before.items(): (made.root / p).write_bytes(b)
+    real, left = made.write, [9]
+    def dies(path, text):
+        left[0] -= 1
+        if not left[0]: raise OSError("disk full")
+        real(path, text)
+    monkeypatch.setattr(made, "write", dies)
+    with pytest.raises(OSError): made.main(made.args + APPLY, session=Session())
+    monkeypatch.setattr(made, "write", real); made.main(made.args + APPLY, session=Session()); now = snapshot(made.root)
+    for p in ("ocr-signs/manifest.jsonl", "ocr-signs/ao/manifest.jsonl", "ocr-signs/ATTRIBUTIONS.md", "README.md"): assert now[p] == whole[p], p
+
+
+def test_crawl_machine_without_a_published_set(made):
+    (made.root / "ocr-signs").rename(made.root / "ocr-signs-world"); (made.root / "README.md").unlink()
+    made.main(made.args + APPLY, session=Session())
+    assert "1920px-wide" in json.loads((made.root / "staging/ao/c11.cand.json").read_text())["derivative"]
+
+
+def test_wrong_root_is_refused(made, tmp_path_factory):
+    with pytest.raises(SystemExit, match="neither"): made.main(["--root", str(tmp_path_factory.mktemp("empty"))])
+
+
+def test_later_failure_does_not_take_back_an_answer(made):
+    s = Session(); s.flickr["21"] = Reply(page(21, 2048, licence=0)); made.main(made.args + APPLY, session=s)     # a rendition, no evidence
+    first = sidecar(made, "ao-5006"); s.flickr["21"] = Reply("", 404); made.main(made.args + APPLY, session=s)
+    assert sidecar(made, "ao-5006") == first and "rendition" in first["derivative"]
+
+
+def test_staged_flickr_photo_without_evidence_is_asked_again(made):
+    st = made.root / "staging" / "ao"; (st / "fz-21.jpg").write_bytes(b"x")
+    rec = {"key": "fz-21", "id": "z-21", "source": "openverse", "page_url": FL + "21", "original_url": "o", "width": 3000, "height": 2000,
+           "license_norm": "CC BY 2.0"}
+    (st / "fz-21.cand.json").write_text(json.dumps(rec)); s = Session(); s.flickr["21"] = Reply("", 403)
+    get = lambda: json.loads((st / "fz-21.cand.json").read_text())
+    made.main(made.args + APPLY, session=s); assert get()["derivative"] == "" and "flickr_evidence" not in get()
+    made.main(made.args + APPLY, session=Session())
+    assert get()["derivative"] == "" and get()["flickr_evidence"]["flickr_license"] == "CC BY 2.0"
+    assert (get()["lat"], get()["location_from"]) == (1.5, "flickr")
+
+
+def test_record_cut_short_is_reported_and_left(made, capsys):
+    p = made.root / "staging" / "ao" / "c15.cand.json"; p.write_text('{"key": "c1'); made.main(made.args + APPLY, session=Session())
+    assert p.read_text() == '{"key": "c1' and "c15.cand.json: cut short" in capsys.readouterr().out
+
+
+def test_every_version_of_a_commons_file_counts(made):
+    old, new = {"width": 1920, "height": 1440, "bytes": 500}, {"width": 4000, "height": 3000, "bytes": 9}
+    url = UP + "S.jpg" + Q
+    assert made.settle_commons(1920, 1440, 500, url, [new, old]) == ("", UP + "S.jpg")         # we have the older original
+    assert "1920px-wide" in made.settle_commons(1920, 1440, 77, url, [dict(new, height=2000), new])[0]
+    assert made.settle_commons(1920, 1440, 77, url, [dict(new, height=2000)])[0] == made.NOT_RECORDED

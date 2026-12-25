@@ -13,12 +13,17 @@ requests and one Flickr page request per Flickr photo, two seconds apart. With -
   <root>/README.md                         the counts under "Image provenance"
   <root>/staging/<cc>/*.cand.json          the same facts, where a staging folder exists (the crawl machine);
                                            the old record is kept beside it as <key>.cand.json.before-repair
-Repair staging as well as the published set: the next assemble + export rebuilds the set from staging.
+A root may hold either or both. The crawl machine has staging/ in the project folder and ocr-signs/ in the exported
+repo: repair both (--root), because the next assemble + export rebuilds the published set from staging. Stop
+fetch_loop.sh and fetch_zero.sh first: a running worker may write back a record it read before the repair.
 
-A fact that cannot be established is written as not recorded, never guessed. Safe to run again: a later run
-picks up what an earlier one had to leave.
+A fact that cannot be established is written as not recorded, never guessed. Safe to run again, also after an
+interrupted run: manifests, credits and README counts are brought in line with the sidecars every time.
+
+Not restored in the published set: the Flickr original's own address (Flickr no longer shows it), and a photo's
+location. Coordinates found on a Flickr page go into the `flickr` block only; the run says how many there are.
 """
-import argparse, collections, datetime, glob, json, os, re, sys, time
+import argparse, collections, datetime, glob, io, json, os, re, sys, time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from provenance import (COMMONS_STEPS, COPIES_SENTENCE, FLICKR_OK, FLICKR_RENDITION, NOT_RECORDED, OLD_COPIES_SENTENCE,
@@ -38,7 +43,14 @@ def published_lost(s):
 
 def staged_lost(c):
     """Every download sets `derivative`, if only to ''; a record without it was overwritten."""
+    if c.get("source") == "openverse" and not c.get("flickr_evidence"): return True
     return c.get("source") in ("wikimedia_commons", "openverse") and c.get("derivative", NOT_RECORDED) == NOT_RECORDED
+
+def established(record, staged):
+    """(derivative, downloaded_url) when the record already holds a true answer, else None. In a published record
+    "" proves nothing: it is what the bug left behind."""
+    d = record.get("derivative", NOT_RECORDED)
+    return (d, record.get("downloaded_url", "")) if d != NOT_RECORDED and (d or staged) else None
 
 def label_key(rec, labels):
     """Key of the reviewed photo a published record came from ('c<Commons page id>', 'f<Openverse id>').
@@ -50,12 +62,13 @@ def label_key(rec, labels):
     return hits[0] if len(hits) == 1 else None
 
 # ------------------------------------------------------------------ what the file is
-def settle_commons(width, height, size, original_url, info):
-    """(derivative, downloaded_url) of a staged Commons file, given the source's own width/height/bytes."""
-    if info and info.get("bytes") == size and {width, height} == {info["width"], info["height"]}:
+def settle_commons(width, height, size, original_url, versions):
+    """(derivative, downloaded_url) of a Commons file, given width/height/bytes of every version the source has had."""
+    if any(v["bytes"] == size and {width, height} == {v["width"], v["height"]} for v in versions):
         return "", original_url.split("?")[0]
-    if info and width in COMMONS_STEPS and info["width"] > width and abs(height - width * info["height"] / info["width"]) <= 2:
-        for url, deriv in commons_urls({"original_url": original_url, "width": info["width"], "height": info["height"]}):
+    for v in versions:
+        if width not in COMMONS_STEPS or v["width"] <= width or abs(height - width * v["height"] / v["width"]) > 2: continue
+        for url, deriv in commons_urls({"original_url": original_url, "width": v["width"], "height": v["height"]}):
             if f"/{width}px-" in url: return deriv, url
     return NOT_RECORDED, ""
 
@@ -77,19 +90,22 @@ def _get(session, url, params=None):
     raise RuntimeError(f"giving up on {url}: HTTP {r.status_code}")
 
 def commons_info(session, page_ids):
-    """{page id: {width, height, bytes}} of the files that still exist. Raises on an API error."""
+    """{page id: [{width, height, bytes} of every version]} of the files that still exist. Raises on an API error."""
     out, ids = {}, sorted(set(page_ids))
     for i in range(0, len(ids), 50):
-        for attempt in range(6):
-            d = _get(session, COMMONS_API, {"action": "query", "format": "json", "formatversion": "2", "maxlag": "5",
-                                            "prop": "imageinfo", "iiprop": "size", "pageids": "|".join(ids[i:i + 50])}).json()
-            if "error" not in d: break
-            time.sleep(10)
-        if "error" in d or "query" not in d: raise RuntimeError(f"Commons API: {json.dumps(d)[:300]}")
-        for p in d["query"]["pages"]:
-            ii = (p.get("imageinfo") or [None])[0]
-            if ii: out[str(p["pageid"])] = {"width": ii["width"], "height": ii["height"], "bytes": ii["size"]}
-        time.sleep(2)
+        more = {}
+        while more is not None:
+            for attempt in range(6):
+                d = _get(session, COMMONS_API, {"action": "query", "format": "json", "formatversion": "2", "maxlag": "5", "prop": "imageinfo",
+                                                "iiprop": "size", "iilimit": "50", "pageids": "|".join(ids[i:i + 50]), **more}).json()
+                if "error" not in d: break
+                time.sleep(10)
+            if "error" in d or "query" not in d: raise RuntimeError(f"Commons API: {json.dumps(d)[:300]}")
+            for p in d["query"]["pages"]:
+                for v in p.get("imageinfo") or []:
+                    out.setdefault(str(p["pageid"]), []).append({"width": v["width"], "height": v["height"], "bytes": v["size"]})
+            more = d.get("continue")
+            time.sleep(2)
     return out
 
 def parse_flickr(html, url):
@@ -124,22 +140,28 @@ def read_jsonl(path):
 
 def find_items(root):
     """Every record that lost its facts, published and staged, in one shape."""
-    items, labels = [], {}
-    for r in read_jsonl(os.path.join(root, "ocr-signs", "manifest.jsonl")):
+    items, labels, main = [], {}, os.path.join(root, "ocr-signs", "manifest.jsonl")
+    if not os.path.exists(main) and not os.path.isdir(os.path.join(root, "staging")):
+        raise SystemExit(f"neither ocr-signs/manifest.jsonl nor staging/ in {root}")
+    for r in read_jsonl(main) if os.path.exists(main) else []:
         path = os.path.join(root, "ocr-signs", r["file"] + ".source.json"); s = load(path)
         if not published_lost(s): continue
         cc = r["country"].lower(); lp = os.path.join(root, "labels", cc + ".json")
         if cc not in labels: labels[cc] = load(lp) if os.path.exists(lp) else {}
         items.append({"where": "published", "name": r["id"], "path": path, "source": s["source"], "key": label_key(r, labels[cc]),
                       "width": s["width"], "height": s["height"], "bytes": s["bytes"], "original_url": s["original_url"],
-                      "page_url": s["source_url"], "license": r["license"]})
+                      "page_url": s["source_url"], "license": r["license"], "known": established(s, staged=False)})
     for path in sorted(glob.glob(os.path.join(root, "staging", "*", "*.cand.json"))):
-        c = load(path); img = path[:-len(".cand.json")] + (".png" if c.get("mime") == "image/png" else ".jpg")
+        try: c = load(path)
+        except ValueError:
+            print(f"  check {os.path.relpath(path, root)}: cut short, skipped; fetch() will download the photo again"); continue
+        img = path[:-len(".cand.json")] + (".png" if c.get("mime") == "image/png" else ".jpg")
         if not staged_lost(c) or not os.path.exists(img): continue
         items.append({"where": "staged", "name": os.path.relpath(path, root), "path": path, "key": c["key"],
                       "source": "commons" if c["source"] == "wikimedia_commons" else "flickr",
                       "width": c["width"], "height": c["height"], "bytes": os.path.getsize(img),
-                      "original_url": c["original_url"], "page_url": c["page_url"], "license": c.get("license_norm")})
+                      "original_url": c["original_url"], "page_url": c["page_url"], "license": c.get("license_norm"),
+                      "known": established(c, staged=True)})
     return items
 
 def plan(items, session=None):
@@ -151,9 +173,9 @@ def plan(items, session=None):
     for i in items:
         i["evidence"], i["flag"] = None, ""
         if i["source"] == "commons":
-            info = infos.get(i["key"][1:]) if i["key"] else None
-            i["derivative"], i["downloaded_url"] = settle_commons(i["width"], i["height"], i["bytes"], i["original_url"], info)
-            if session and not info: i["flag"] = "file no longer on Commons, or its page id is not known"
+            versions = infos.get(i["key"][1:], []) if i["key"] else []
+            i["derivative"], i["downloaded_url"] = settle_commons(i["width"], i["height"], i["bytes"], i["original_url"], versions)
+            if session and not versions: i["flag"] = "file no longer on Commons, or its page id is not known"
         else:
             page = pages.get(i["page_url"])
             i["derivative"], i["downloaded_url"] = settle_flickr(i["width"], i["height"], (i["key"] or "")[1:], page)
@@ -163,6 +185,7 @@ def plan(items, session=None):
                     i["flag"] = f"Flickr now says {page['evidence']['flickr_license']}, the record says {i['license']}"
             elif page: i["flag"] = f"Flickr licence is no longer an open one (code {page['evidence']['flickr_license_code']})"
             elif session: i["flag"] = "Flickr page is gone or unreadable"
+        if i["known"]: i["derivative"], i["downloaded_url"] = i["known"]      # an earlier answer is never taken back
     return items
 
 # ------------------------------------------------------------------ changes, as {path: new text}
@@ -179,42 +202,40 @@ def sidecar_text(i):
         if ev["lat"] is not None: s["lat"], s["lon"], s["location_from"] = ev["lat"], ev["lon"], "flickr"
     return json.dumps(s, ensure_ascii=False, indent=1)
 
-def replace_once(text, old, new, what):
-    if text.count(old) != 1: raise RuntimeError(f"{what}: expected the old text once, found it {text.count(old)} times; nothing written")
-    return text.replace(old, new)
-
 def published_changes(root, items):
-    """New text of the manifests, ATTRIBUTIONS.md and README.md. Lines of other records keep their bytes."""
-    todo = {i["name"]: i for i in items if i["where"] == "published"}
-    if not todo: return {}
-    base = os.path.join(root, "ocr-signs"); out, before, after = {}, [], []
-    attr_path = os.path.join(base, "ATTRIBUTIONS.md")
-    with open(attr_path, encoding="utf-8") as f: credits = f.read()
-    main = os.path.join(base, "manifest.jsonl")
+    """New text of the manifests, ATTRIBUTIONS.md and README.md: `derivative` as the sidecars will have it, and the
+    sentences and counts that follow from it. Lines that already agree keep their bytes."""
+    base = os.path.join(root, "ocr-signs"); main = os.path.join(base, "manifest.jsonl")
+    if not os.path.exists(main): return {}
+    settled = {i["name"]: i["derivative"] for i in items if i["where"] == "published"}
+    out, after = {}, []
+    attr_path = os.path.join(base, "ATTRIBUTIONS.md"); credits = read(attr_path)
     for path in [main] + sorted(glob.glob(os.path.join(base, "*", "manifest.jsonl"))):
         lines = []
-        with open(path, encoding="utf-8") as f:
-            for line in f:
-                r = json.loads(line); i = todo.get(r["id"])
-                if path == main: before.append(dict(r))
-                if i:
-                    old_note, old = copy_note(r["derivative"]), r["attribution"]
-                    if not old.endswith(old_note): raise RuntimeError(f"{r['id']}: attribution does not end as expected; nothing written")
-                    r["derivative"] = i["derivative"]
-                    r["attribution"] = old[:-len(old_note)] + copy_note(i["derivative"])
-                    line = json.dumps(r, ensure_ascii=False) + "\n"
-                    if path == main:
-                        head = f"\n## {r['id']}\n\nFile: [{r['file']}]({r['file']})\n\n"
-                        credits = replace_once(credits, head + old + "\n", head + r["attribution"] + "\n", "ATTRIBUTIONS.md " + r["id"])
-                if path == main: after.append(r)
-                lines.append(line)
+        for line in io.StringIO(read(path)):      # by "\n" only: texts may hold other line separators
+            r = json.loads(line); rid = r["id"]
+            if rid not in settled: settled[rid] = load(os.path.join(base, r["file"] + ".source.json"))["derivative"]
+            note, new = copy_note(r["derivative"]), copy_note(settled[rid])
+            if not r["attribution"].endswith(note): raise RuntimeError(f"{rid}: attribution does not end as expected; nothing written")
+            credit = r["attribution"][:-len(note)]
+            if r["derivative"] != settled[rid]:
+                r["derivative"], r["attribution"] = settled[rid], credit + new
+                line = json.dumps(r, ensure_ascii=False) + "\n"
+            if path == main:
+                after.append(r)
+                head = f"\n## {rid}\n\nFile: [{r['file']}]({r['file']})\n\n" + credit
+                if credits.count(head) != 1: raise RuntimeError(f"ATTRIBUTIONS.md {rid}: credit not found once; nothing written")
+                start = credits.index(head) + len(head)
+                credits = credits[:start] + new + credits[credits.index("\n", start):]
+            lines.append(line)
         out[path] = "".join(lines)
-    if COPIES_SENTENCE not in credits:
-        credits = replace_once(credits, OLD_COPIES_SENTENCE, COPIES_SENTENCE, "ATTRIBUTIONS.md heading")
-    out[attr_path] = credits
+    if COPIES_SENTENCE not in credits and OLD_COPIES_SENTENCE not in credits:
+        raise RuntimeError("ATTRIBUTIONS.md: heading not as expected; nothing written")
+    out[attr_path] = credits.replace(OLD_COPIES_SENTENCE, COPIES_SENTENCE, 1)
     readme = os.path.join(root, "README.md")
-    with open(readme, encoding="utf-8") as f: text = f.read()
-    out[readme] = replace_once(text, "\n".join(provenance_lines(before)) + "\n", "\n".join(provenance_lines(after)) + "\n", "README.md")
+    counts = "\n".join(provenance_lines(after)) + "\n"
+    out[readme], n = re.subn(r"(?ms)(^## Image provenance\n.*?\n)(?:- \d+: [^\n]*\n)+", lambda m: m.group(1) + counts, read(readme), count=1)
+    if n != 1: raise RuntimeError("README.md: no counts under 'Image provenance'; nothing written")
     return out
 
 def read(path):
@@ -242,6 +263,9 @@ def main(argv=None, session=None):
     for i in items:
         if i["flag"]: print(f"  check {i['name']}: {i['flag']}")
     if not a.lookup: return items
+    unplaced = sum(1 for i in items if i["where"] == "published" and i["evidence"] and i["evidence"]["lat"] is not None)
+    if unplaced: print(f"  {unplaced} published Flickr photos have coordinates on their page: kept in the sidecar's flickr block, "
+                       "`location` left as it is")
     # Everything is worked out before the first write, so a surprise in any file leaves all of them as they were.
     changes = {i["path"]: sidecar_text(i) for i in items}
     changes.update(published_changes(a.root, items))
@@ -250,8 +274,7 @@ def main(argv=None, session=None):
     if a.apply:
         for i in items:
             backup = i["path"] + ".before-repair"
-            if i["where"] == "staged" and not os.path.exists(backup):
-                write(backup, read(i["path"]))
+            if i["where"] == "staged" and i["path"] in changes and not os.path.exists(backup): write(backup, read(i["path"]))
         for path, text in changes.items(): write(path, text)
     return items
 

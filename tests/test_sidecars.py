@@ -107,3 +107,19 @@ def test_credits_heading_does_not_claim_every_file_is_an_original(bs):
     ranked(bs, COMMONS); label(bs, "c11"); bs.fetch({"AO"}); bs.assemble()
     heading = open(os.path.join(bs.OUT, "ATTRIBUTIONS.md")).read().split("\n## ")[0]
     assert "byte-unmodified" not in heading and "original or a copy derived from it" in heading
+
+
+def test_assemble_skips_a_record_cut_short(bs, capsys):
+    ranked(bs, COMMONS); label(bs, "c11", "c12"); bs.fetch({"AO"}); open(side(bs, "c12"), "w").write('{"key": "c1')
+    recs, _ = assembled(bs)
+    assert len(recs) == 1 and "skipping c12.cand.json" in capsys.readouterr().out
+
+
+def test_download_replaces_the_photo_in_one_step(project, monkeypatch, tmp_path):
+    bs = project.load("build_set"); dst = tmp_path / "p.jpg"; dst.write_bytes(b"old")
+    class R: status_code, content = 200, b"n" * 20000
+    monkeypatch.setattr(bs.S, "get", lambda *a, **k: R); seen = []
+    replace = os.replace
+    monkeypatch.setattr(bs.os, "replace", lambda a, b: (seen.append(dst.read_bytes()), replace(a, b)))
+    bs.get("https://x.example/p.jpg", str(dst))
+    assert seen == [b"old"] and dst.read_bytes() == R.content
