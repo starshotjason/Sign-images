@@ -5,6 +5,7 @@ REPO = sys.argv[1] if len(sys.argv) > 1 else "/home/user/streetzim-ocr-signs"
 SRC = os.path.join(ROOT, "ocr-signs-world")
 sys.path.insert(0, os.path.join(ROOT, "scripts"))
 from countries import COUNTRIES, target
+from provenance import provenance_lines
 
 dst = os.path.join(REPO, "ocr-signs")
 if os.path.exists(dst): shutil.rmtree(dst)
@@ -37,8 +38,7 @@ L.append("## Status of labels\n\n- `label_status: visually transcribed`: `lines`
          "- **No `expect.record`/`expect.near` is map-verified yet** (`map_verification: pending`). `location` is the camera position when the source published one, never the target.\n")
 L.append("## Image provenance\n\nThis cloud crawler's IP was throttled by Wikimedia's and Flickr's original-file servers, so some files are the "
          "sources' own published renditions rather than originals; each record's `derivative` field says exactly which (empty = byte-unmodified original):\n")
-dv = cnt(lambda r: (r.get("derivative") or "original").split(" (")[0][:90])
-for k, v in dv.most_common(): L.append(f"- {v}: {k}")
+L += provenance_lines(recs)
 L.append("\n## Coverage\n\n| Source | Photos |\n|---|---:|")
 for k, v in cnt(lambda r: r["source"]).most_common(): L.append(f"| {k} | {v} |")
 L.append("\n| Kind | Photos |\n|---|---:|")

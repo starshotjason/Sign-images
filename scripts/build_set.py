@@ -13,6 +13,7 @@ import requests
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from countries import COUNTRIES, priority, target
+from provenance import COPIES_SENTENCE, FLICKR_OK, FLICKR_RENDITION, NOT_RECORDED, commons_urls, copy_note, openverse_url
 from wm import UA
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
@@ -186,7 +187,6 @@ def rank():
         print(f"{iso}: {len(pool)} usable, {sum(1 for c in pool if c['score'] >= 0)} with score>=0")
 
 # ------------------------------------------------------------------ fetching originals
-FLICKR_OK = {4: "CC BY 2.0", 5: "CC BY-SA 2.0", 9: "CC0 1.0", 10: "Public domain", 11: "CC BY 4.0", 12: "CC BY-SA 4.0"}
 def flickr_original(page_url):
     """Fetch the Flickr photo page and return (original_url, photoModel-ish evidence) or (None, None)."""
     try:
@@ -207,20 +207,6 @@ def flickr_original(page_url):
     return url, {"flickr_url": r.url, "flickr_license": FLICKR_OK[int(lic.group(1))],
                  "lat": float(g.group(1)) if g else None, "lon": float(g.group(2)) if g else None, "original_url": url, "flickr_license_code": int(lic.group(1)) if lic else None,
                  "retrieved": datetime.datetime.now(datetime.timezone.utc).isoformat()}
-
-def commons_urls(c):
-    """Commons media: upload.wikimedia.org throttles this client, but thumb.wikimedia.org (the host the
-    Commons API itself returns for thumbnails) serves the standard renditions. Use the largest standard
-    step >= 1000 px; fall back to the original on upload.wikimedia.org."""
-    o = c["original_url"].split("?")[0]; w, h = c.get("width") or 0, c.get("height") or 0
-    base = o.replace("://upload.wikimedia.org/wikipedia/commons/", "://thumb.wikimedia.org/wikipedia/commons/thumb/")
-    fn = o.rsplit("/", 1)[1]
-    out = []
-    for step in (1920, 1280):
-        if w > step and max(step, step * h / max(w, 1)) >= 1000:
-            out.append((f"{base}/{step}px-{fn}", f"Wikimedia Commons standard {step}px-wide rendition (thumb.wikimedia.org)"))
-    out.append((o, ""))
-    return out
 
 WM_BLOCKED_UNTIL = [0.0]
 FLICKR_BLOCKED_UNTIL = [0.0]
@@ -248,7 +234,9 @@ def get(url, path, patient=True):
         try:
             r = S.get(url, timeout=120)
             if r.status_code == 200 and len(r.content) > 10000:
-                open(path, "wb").write(r.content); return r.content
+                tmp = f"{path}.{os.getpid()}.tmp"      # another worker must never see half a photo
+                with open(tmp, "wb") as f: f.write(r.content)
+                os.replace(tmp, path); return r.content
             if r.status_code in (429, 503):
                 ra = int(r.headers.get("retry-after") or 30)
                 if wm:  # Wikimedia media: never wait in-line; skip Commons-native files for a while
@@ -268,9 +256,29 @@ def review_copy(src, dst):
     im = Image.open(src); im = ImageOps.exif_transpose(im).convert("RGB")
     im.thumbnail((1600, 1600)); im.save(dst, "JPEG", quality=85)
 
+# Facts known only at the moment of the download. The candidate lists that later passes start from do not have them.
+DOWNLOAD_FIELDS = ("downloaded_url", "derivative", "flickr_evidence")
+def load_sidecar(path):
+    """The staged photo's record, or None when it is missing or was cut short by a killed worker."""
+    try:
+        with open(path) as f: return json.load(f)
+    except (FileNotFoundError, ValueError): return None
+def keep_download_facts(c, old):
+    """Copy what was recorded at download time from the existing record `old` into the fresh candidate `c`.
+    A fact `old` does not have stays absent: assemble() then says it is not recorded, not 'original'."""
+    keep = list(DOWNLOAD_FIELDS)
+    if "flickr_evidence" in old: keep.append("original_url")
+    if "location_from" in old: keep += ["lat", "lon", "location_from"]
+    for k in keep:
+        if k in old: c[k] = old[k]
+def write_sidecar(path, c):
+    tmp = f"{path}.{os.getpid()}.tmp"
+    with open(tmp, "w") as f: json.dump(c, f, ensure_ascii=False, indent=1)
+    os.replace(tmp, path)
+
 def fetch(only):
     shard = os.environ.get("SHARD")  # "i/n": this worker takes every n-th country
-    order = sorted(COUNTRIES, key=lambda c: -priority(c[3], c[4]))
+    order = sorted(COUNTRIES, key=lambda c: -priority(c[3], c[4])); pause = False
     for idx, (iso, name, variants, script, income, langs) in enumerate(order):
         if only and iso not in only: continue
         if shard and idx % int(shard.split("/")[1]) != int(shard.split("/")[0]): continue
@@ -294,7 +302,12 @@ def fetch(only):
             if per_author.get(a, 0) >= 4: continue
             ext = ".png" if c.get("mime") == "image/png" else ".jpg"
             dst = os.path.join(sdir, c["key"] + ext); side = os.path.join(sdir, c["key"] + ".cand.json")
-            if not os.path.exists(dst):
+            old = load_sidecar(side) if os.path.exists(dst) else None
+            if old is not None:
+                keep_download_facts(c, old)
+            else:                                 # no photo yet, or a photo without a record: download it
+                if pause: time.sleep(4)           # between downloads, not between a photo and its record
+                pause = False
                 if c["source"] == "wikimedia_commons":
                     ok = False
                     urls = commons_urls(c)
@@ -329,12 +342,11 @@ def fetch(only):
                         c["downloaded_url"] = url; c["derivative"] = ""
                     else:
                         FLICKR_BLOCKED_UNTIL[0] = time.time() + 1800
-                        pu = f"https://api.openverse.org/v1/images/{c['id']}/thumb/?full_size=true&compressed=false"
+                        pu = openverse_url(c["id"])
                         if not get(pu, dst): continue
                         c["downloaded_url"] = pu
-                        c["derivative"] = ("Flickr's published 1024 px 'large' rendition, served by the Openverse image "
-                                           "API (Flickr originals were throttled for this client)")
-                time.sleep(4)
+                        c["derivative"] = FLICKR_RENDITION
+                pause = True
             try:
                 from PIL import Image
                 with Image.open(dst) as im: w, h = im.size
@@ -344,7 +356,7 @@ def fetch(only):
                 if not os.path.exists(rv): review_copy(dst, rv)
             except Exception as e:
                 print("   bad image", dst, e); os.remove(dst); continue
-            json.dump(c, open(side, "w"), ensure_ascii=False, indent=1)
+            write_sidecar(side, c)
             per_author[a] = per_author.get(a, 0) + 1; got += 1
         print(f"{iso} {name}: staged {got}/{n}", flush=True)
 
@@ -385,7 +397,7 @@ def load_labels(cc):
 
 def attribution(c, lic, lurl):
     via = SOURCE_NAMES.get(c["source"], c["source"])
-    tail = ("Unmodified original." if not c.get("derivative") else c["derivative"] + ".")
+    tail = copy_note(c.get("derivative", NOT_RECORDED))
     extra = " © KartaView contributors." if c["source"] == "kartaview" else ""
     return (f"Photo: {c.get('author') or 'unknown'}, {lic}, via {via}.{extra} Source: {c['page_url']}. "
             f"License: {lurl}. {tail}")
@@ -406,7 +418,8 @@ def assemble():
         staged = []
         for f in os.listdir(sdir):
             if f.endswith(".cand.json"):
-                c = json.load(open(os.path.join(sdir, f)))
+                c = load_sidecar(os.path.join(sdir, f))
+                if c is None: print(f"   {iso}: skipping {f} (record cut short; fetch downloads the photo again)"); continue
                 lab = labels.get(c["key"])
                 if lab is not None and not lab.get("accept", True): continue
                 if geo_mismatch(iso, c): print(f"   {iso}: dropping {c['key']} (camera location outside the country)"); continue
@@ -446,7 +459,7 @@ def assemble():
                 "difficulty": lab.get("difficulty", ""),
                 "notes": lab.get("notes", ""),
                 "original_url": c["original_url"], "width": c.get("width"), "height": c.get("height"),
-                "derivative": c.get("derivative", ""),
+                "derivative": c.get("derivative", NOT_RECORDED),
                 "map_verification": "pending",
                 "label_status": "visually transcribed" if lab.get("lines") else "unlabelled (kind/scripts guessed from source categories)",
                 "source_title": c["title"], "source_categories": c["categories"][:30],
@@ -458,7 +471,7 @@ def assemble():
                   "title": c["title"], "description": c.get("description"), "date": c.get("date"),
                   "categories": c["categories"], "camera_location": loc, "found_by": c.get("found_by"),
                   "bytes": len(data), "width": c.get("width"), "height": c.get("height")}
-            ev["downloaded_url"] = c.get("downloaded_url", c["original_url"]); ev["derivative"] = c.get("derivative", "")
+            ev["downloaded_url"] = c.get("downloaded_url", ""); ev["derivative"] = c.get("derivative", NOT_RECORDED)
             if c.get("flickr_evidence"): ev["flickr"] = c["flickr_evidence"]; ev["openverse_id"] = c["id"]
             json.dump(ev, open(dst + ".source.json", "w"), ensure_ascii=False, indent=2)
             recs.append(rec)
@@ -471,7 +484,7 @@ def assemble():
     with open(os.path.join(OUT, "ATTRIBUTIONS.md"), "w") as f:
         f.write("# Photo attributions\n\nThese photographs are third-party works, each under its own licence (below), "
                 "not the licence of any software they ship with. Keep these credits, the manifests and the "
-                "`.source.json` evidence with redistributed copies. Files are the source-published originals, byte-unmodified.\n")
+                "`.source.json` evidence with redistributed copies. " + COPIES_SENTENCE + "\n")
         for r in allrecs:
             f.write(f"\n## {r['id']}\n\nFile: [{r['file']}]({r['file']})\n\n{r['attribution']}\n")
     print("total", len(allrecs))
