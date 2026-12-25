@@ -24,7 +24,10 @@ python3 tools/ocr_photos.py --set <this repo>/ocr-signs --maps <maps folder> --o
 
 This cloud crawler's IP was throttled by Wikimedia's and Flickr's original-file servers, so some files are the sources' own published renditions rather than originals; each record's `derivative` field says exactly which (empty = byte-unmodified original):
 
-- 1459: original
+- 1075: Wikimedia Commons standard 1920px-wide rendition
+- 177: Not recorded whether this file is the source's original or a smaller rendition of it
+- 152: Wikimedia Commons standard 1280px-wide rendition
+- 57: original
 - 28: Flickr's published 1024 px 'large' rendition, served by the Openverse image API
 - 22: whole 4000x3000 HD picture as served by the Panoramax instance
 - 16: rectilinear
@@ -51,7 +54,6 @@ This cloud crawler's IP was throttled by Wikimedia's and Flickr's original-file 
 - 3: whole 4624x2604 HD picture as served by the Panoramax instance
 - 3: whole 4080x2295 HD picture as served by the Panoramax instance
 - 2: whole 1049x634 HD picture as served by the Panoramax instance
-- 2: Wikimedia Commons standard 1920px-wide rendition
 - 2: whole 3264x1840 full-size processed
 - 2: whole 4128x2322 full-size processed
 - 2: whole 4160x2340 HD picture as served by the Panoramax instance
