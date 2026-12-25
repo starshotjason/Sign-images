@@ -35,8 +35,8 @@ def failure(d):
     return m.group(0) if m else ""
 
 def answering():
-    """Does Commons answer the simplest query? Tells a few bad queries from an outage."""
-    try: return "query" in S.get(API, params={"action": "query", "meta": "siteinfo", "format": "json"}, timeout=60).json()
+    """Does Commons answer the simplest search? Tells a few bad queries from an outage."""
+    try: return "query" in S.get(API, params={"action": "query", "list": "search", "srsearch": "sign", "srlimit": "1", "format": "json"}, timeout=60).json()
     except (requests.RequestException, ValueError, TypeError): return False
 
 def _give_up(text, reply=None):
