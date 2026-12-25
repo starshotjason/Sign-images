@@ -8,12 +8,12 @@ sign-reader photo set (layout of jasontitus/streetzim tests/fixtures/ocr-signs, 
 Labels (visual transcription) live in labels/<cc>.json: {"<key>": {"accept": bool, "reason": "",
 "kind": "", "scripts": [], "lines": [...], "expect": {"query": "", "type": ""}, "difficulty": "", "notes": ""}}.
 """
-import csv, hashlib, html, io, json, os, re, sys, time, datetime
+import csv, hashlib, html, io, json, os, re, sys, time
 import requests
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from countries import COUNTRIES, priority, target
-from provenance import COPIES_SENTENCE, FLICKR_OK, FLICKR_RENDITION, NOT_RECORDED, commons_urls, copy_note, openverse_url
+from provenance import COPIES_SENTENCE, NOT_RECORDED, commons_urls, copy_note
 from wm import UA
 from licences import panoramax_licence
 
@@ -208,36 +208,12 @@ def rank():
         print(f"{iso}: {len(pool)} usable, {sum(1 for c in pool if c['score'] >= 0)} with score>=0")
 
 # ------------------------------------------------------------------ fetching originals
-def flickr_original(page_url):
-    """Fetch the Flickr photo page and return (original_url, photoModel-ish evidence) or (None, None)."""
-    try:
-        r = S.get(page_url, timeout=60)
-    except requests.RequestException:
-        return None, None
-    if r.status_code != 200: return None, None
-    t = r.text
-    m = re.search(r'"o":\{"displayUrl":"(?P<u>[^"]+)","width":(?P<w>\d+),"height":(?P<h>\d+)', t)
-    if not m:
-        m = re.search(r'"o":\{[^{}]*?"url":"(?P<u>[^"]+_o\.(?:jpg|png))"[^{}]*?\}', t)
-        if not m: return None, None
-    url = m.group("u").replace("\\/", "/")
-    if url.startswith("//"): url = "https:" + url
-    lic = re.search(r'"license":(\d+)', t)
-    if not lic or int(lic.group(1)) not in FLICKR_OK: return None, None
-    g = re.search(r'"hasGeo":true,"latitude":(-?[\d.]+),"longitude":(-?[\d.]+)', t)
-    return url, {"flickr_url": r.url, "flickr_license": FLICKR_OK[int(lic.group(1))],
-                 "lat": float(g.group(1)) if g else None, "lon": float(g.group(2)) if g else None, "original_url": url, "flickr_license_code": int(lic.group(1)) if lic else None,
-                 "retrieved": datetime.datetime.now(datetime.timezone.utc).isoformat()}
-
 WM_BLOCKED_UNTIL = [0.0]
-FLICKR_BLOCKED_UNTIL = [0.0]
-HOST_INTERVAL = {"thumb.wikimedia.org": 1.5, "live.staticflickr.com": float(os.environ.get("FLICKR_INTERVAL", "31")), "api.openverse.org": 3.0}
+HOST_INTERVAL = {"thumb.wikimedia.org": 1.5}
 _host_last = {}
 BAD_PATH = os.path.join(ROOT, "cache", "geo_rejected.json")
-def mark_bad(cc, key):
-    d = json.load(open(BAD_PATH)) if os.path.exists(BAD_PATH) else {}
-    d.setdefault(cc, []).append(key); json.dump(d, open(BAD_PATH, "w"))
 def load_bad(cc):
+    """Photos earlier runs refused for a camera location outside the country. Nothing adds to the list any more."""
     return set((json.load(open(BAD_PATH)) if os.path.exists(BAD_PATH) else {}).get(cc, []))
 
 def get(url, path, patient=True):
@@ -245,9 +221,6 @@ def get(url, path, patient=True):
     wm = "upload.wikimedia.org" in url
     if wm and time.time() < WM_BLOCKED_UNTIL[0]: return None
     host = url.split("/")[2]
-    if host == "live.staticflickr.com":
-        if time.time() < FLICKR_BLOCKED_UNTIL[0]: return None
-        patient = False
     for i in range(3):
         wait = HOST_INTERVAL.get(host, 0) - (time.time() - _host_last.get(host, 0))
         if wait > 0: time.sleep(wait)
@@ -262,8 +235,6 @@ def get(url, path, patient=True):
                 ra = int(r.headers.get("retry-after") or 30)
                 if wm:  # Wikimedia media: never wait in-line; skip Commons-native files for a while
                     WM_BLOCKED_UNTIL[0] = time.time() + max(ra, 60); return None
-                if host == "live.staticflickr.com":
-                    FLICKR_BLOCKED_UNTIL[0] = time.time() + 900; return None
                 print(f"   {r.status_code} retry-after {ra}s from {url.split('/')[2]}", flush=True)
                 if ra > 90 or not patient: return None
                 time.sleep(min(ra, 30) + 3); continue
@@ -315,7 +286,7 @@ def fetch(only):
         cc = iso.lower(); sdir = os.path.join(STAGE, cc); rdir = os.path.join(REVIEW, cc)
         os.makedirs(sdir, exist_ok=True); os.makedirs(rdir, exist_ok=True)
         rejected = {k for k, v in load_labels(cc).items() if not v.get("accept", True)} | load_bad(cc)
-        per_author, got = {}, 0
+        per_author, got, unconfirmed = {}, 0, 0
         for c in pool:
             if got >= n: break
             if c["key"] in rejected: continue
@@ -326,47 +297,21 @@ def fetch(only):
             old = load_sidecar(side) if os.path.exists(dst) else None
             if old is not None:
                 keep_download_facts(c, old)
+            elif c["source"] != "wikimedia_commons":
+                # Openverse: only its Flickr items were ever used (others are stock/aggregators). The licence can be
+                # confirmed only on the photo's page, and Flickr's robots.txt closes its pages to this crawler.
+                if c.get("provider") in (None, "flickr") and "flickr.com" in (c.get("page_url") or ""): unconfirmed += 1
+                continue
             else:                                 # no photo yet, or a photo without a record: download it
                 if pause: time.sleep(4)           # between downloads, not between a photo and its record
                 pause = False
-                if c["source"] == "wikimedia_commons":
-                    ok = False
-                    urls = commons_urls(c)
-                    if time.time() < WM_BLOCKED_UNTIL[0]:
-                        urls = [u for u in urls if "thumb.wikimedia.org" in u[0]]
-                        if not urls: continue
-                    for url, deriv in urls:
-                        if url.startswith("flickr:"):
-                            fu, ev = flickr_original("https://www.flickr.com/photo.gne?id=" + url[7:]); time.sleep(1)
-                            if not fu: continue
-                            c["flickr_evidence"] = ev; url = fu
-                            if ev.get("lat") is not None and c.get("lat") is None:
-                                c["lat"], c["lon"], c["location_from"] = ev["lat"], ev["lon"], "flickr"
-                            if geo_mismatch(iso, c): mark_bad(cc, c["key"]); break
-                        if get(url, dst, patient=not url == c["original_url"].split("?")[0]):
-                            c["downloaded_url"] = url; c["derivative"] = deriv; ok = True; break
-                    if not ok: continue
-                else:
-                    if c.get("provider") not in (None, "flickr") or "flickr.com" not in (c.get("page_url") or ""):
-                        continue                  # only Flickr items from Openverse (others are stock/aggregators)
-                    try:
-                        url, ev = flickr_original(c["page_url"]); time.sleep(1)
-                    except requests.RequestException as e:
-                        print("   flickr page error", e.__class__.__name__, flush=True); continue
-                    if not url: continue          # licence no longer open on Flickr, or no original
-                    c["original_url"] = url; c["flickr_evidence"] = ev
-                    if ev.get("lat") is not None:
-                        c["lat"], c["lon"], c["location_from"] = ev["lat"], ev["lon"], "flickr"
-                        if geo_mismatch(iso, c):
-                            mark_bad(cc, c["key"]); print(f"   {iso}: {c['key']} geotagged outside the country, skipped", flush=True); continue
-                    if time.time() >= FLICKR_BLOCKED_UNTIL[0] and get(url, dst, patient=False):
-                        c["downloaded_url"] = url; c["derivative"] = ""
-                    else:
-                        FLICKR_BLOCKED_UNTIL[0] = time.time() + 1800
-                        pu = openverse_url(c["id"])
-                        if not get(pu, dst): continue
-                        c["downloaded_url"] = pu
-                        c["derivative"] = FLICKR_RENDITION
+                urls = commons_urls(c)
+                if time.time() < WM_BLOCKED_UNTIL[0]:
+                    urls = [u for u in urls if "thumb.wikimedia.org" in u[0]]
+                for url, deriv in urls:
+                    if get(url, dst, patient=not url == c["original_url"].split("?")[0]):
+                        c["downloaded_url"] = url; c["derivative"] = deriv; break
+                else: continue
                 pause = True
             try:
                 from PIL import Image
@@ -379,7 +324,7 @@ def fetch(only):
                 print("   bad image", dst, e); os.remove(dst); continue
             write_sidecar(side, c)
             per_author[a] = per_author.get(a, 0) + 1; got += 1
-        print(f"{iso} {name}: staged {got}/{n}", flush=True)
+        print(f"{iso} {name}: staged {got}/{n}" + (f"; {unconfirmed} new Flickr candidates left out (licence not confirmed)" if unconfirmed else ""), flush=True)
 
 # ------------------------------------------------------------------ regions
 def load_regions():

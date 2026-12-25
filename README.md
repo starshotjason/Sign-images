@@ -22,6 +22,8 @@ python3 tools/ocr_photos.py --set <this repo>/ocr-signs --maps <maps folder> --o
 
 ## Image provenance
 
+Flickr's robots.txt closes its photo pages to this crawler, and a photo's licence can be confirmed only there, so the scripts do not read those pages and no new Flickr photos are added. The Flickr photos already in the set keep their recorded source, licence and credit.
+
 This cloud crawler's IP was throttled by Wikimedia's and Flickr's original-file servers, so some files are the sources' own published renditions rather than originals; each record's `derivative` field says exactly which (empty = byte-unmodified original):
 
 - 1075: Wikimedia Commons standard 1920px-wide rendition

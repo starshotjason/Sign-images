@@ -1,4 +1,4 @@
-"""The repair works on a made-up set in a temporary folder, with canned Commons and Flickr replies."""
+"""The repair works on a made-up set in a temporary folder, with canned Commons replies."""
 import json, os
 import pytest
 
@@ -7,36 +7,23 @@ Q = "?utm_source=commons.wikimedia.org"
 FL = "https://www.flickr.com/photos/x/"
 
 
-def page(pid, largest, licence=4):
-    return (f'"license":{licence},"sizes":{{"l":{{"displayUrl":"\\/\\/live.staticflickr.com\\/1\\/{pid}_aa_b.jpg","width":1024,"height":768}},'
-            f'"k":{{"displayUrl":"\\/\\/live.staticflickr.com\\/1\\/{pid}_ab_k.jpg","width":{largest},"height":700}},'
-            f'"x":{{"displayUrl":"\\/\\/live.staticflickr.com\\/1\\/999_ab_k.jpg","width":6000,"height":700}}}},'
-            '"hasGeo":true,"latitude":1.5,"longitude":2.5')
-
-
 class Reply:
     def __init__(self, body, status=200): self.body, self.status_code, self.headers = body, status, {}
-    @property
-    def text(self): return self.body
     def json(self): return self.body
 
 
 class Session:
-    """Commons: 11 and 12 are larger than our copy, 13 is our copy, 14 is gone. Flickr: see page()."""
-    def __init__(self): self.calls, self.error, self.flickr = [], None, {}
+    """Commons: 11 and 12 are larger than our copy, 13 is our copy, 14 is gone. No other site may be asked."""
+    def __init__(self): self.calls, self.error = [], None
     def get(self, url, params=None, timeout=None):
         self.calls.append(url)
-        if "api.php" in url:
-            if self.error: return Reply({"error": {"code": self.error}})
-            info = {"11": (4000, 3000, 9), "12": (2560, 1920, 9), "13": (1024, 768, 500), "15": (4000, 3000, 9)}
-            assert params["iilimit"] == "50"                    # the whole history, not only the current version
-            return Reply({"query": {"pages": [
-                {"pageid": int(i), "imageinfo": [dict(zip(("width", "height", "size"), info[i]))]} if i in info
-                else {"pageid": int(i), "missing": True} for i in params["pageids"].split("|")]}})
-        pid = url.rsplit("/", 1)[1]
-        if pid in self.flickr: return self.flickr[pid]
-        return {"21": Reply(page(21, 2048)), "22": Reply(page(22, 1024)), "23": Reply(page(23, 2048, licence=0)),
-                "24": Reply("", 404)}[pid]
+        assert url == "https://commons.wikimedia.org/w/api.php"
+        if self.error: return Reply({"error": {"code": self.error}})
+        info = {"11": (4000, 3000, 9), "12": (2560, 1920, 9), "13": (1024, 768, 500), "15": (4000, 3000, 9)}
+        assert params["iilimit"] == "50"                        # the whole history, not only the current version
+        return Reply({"query": {"pages": [
+            {"pageid": int(i), "imageinfo": [dict(zip(("width", "height", "size"), info[i]))]} if i in info
+            else {"pageid": int(i), "missing": True} for i in params["pageids"].split("|")]}})
 
 
 ROWS = [  # id, source, key, width, height, derivative already recorded
@@ -114,12 +101,10 @@ def test_apply_restores_facts_and_never_guesses(made, capsys):
     assert s["ao-5001"]["downloaded_url"] == "https://thumb.wikimedia.org/wikipedia/commons/thumb/a/ab/S11.jpg/1920px-S11.jpg"
     assert "1920px-wide rendition" in s["ao-5001"]["derivative"] and "1280px-wide rendition" in s["ao-5002"]["derivative"]
     assert (s["ao-5003"]["derivative"], s["ao-5003"]["downloaded_url"]) == ("", UP + "S13.jpg")      # really is the original
-    for rid in ("ao-5004", "ao-5007", "ao-5009"):                                                     # cannot be known
+    for rid in ("ao-5004", "ao-5006", "ao-5007", "ao-5009"):                                          # cannot be known
         assert s[rid]["derivative"].startswith("Not recorded") and s[rid]["downloaded_url"] == ""
-    assert "Openverse image API" in s["ao-5006"]["derivative"] and "/aa-21/" in s["ao-5006"]["downloaded_url"]
-    assert s["ao-5006"]["flickr"]["flickr_license"] == "CC BY 2.0" and s["ao-5006"]["openverse_id"] == "aa-21"
-    assert s["ao-5008"]["derivative"] == "" and "flickr" not in s["ao-5008"]                         # licence closed: no evidence
-    assert "ao-5008: Flickr licence is no longer an open one" in out and "ao-5004: file no longer on Commons" in out
+    assert s["ao-5008"]["derivative"] == ""                                                          # larger than Openverse serves
+    assert not [r for r in s if "flickr" in s[r]] and "ao-5004: file no longer on Commons" in out    # no licence evidence is made up
 
     after = snapshot(made.root); base = made.root / "ocr-signs"
     recs = {json.loads(l)["id"]: json.loads(l) for l in (base / "manifest.jsonl").read_text().split("\n")[:-1]}
@@ -144,12 +129,11 @@ def test_apply_repairs_staging_and_keeps_the_old_record(made):
     assert after["staging/ao/c15.cand.json"] == before["staging/ao/c15.cand.json"]
 
 
-def test_second_run_changes_only_retrieval_times(made, capsys):
+def test_second_run_changes_nothing(made, capsys):
     made.main(made.args + ["--lookup", "--apply"], session=Session()); before = snapshot(made.root)
     items = made.main(made.args + ["--lookup", "--apply"], session=Session())
-    assert {i["name"] for i in items} == {"ao-5004", "ao-5007", "ao-5008", "ao-5009"}                 # what stayed open
-    changed = {p for p, b in snapshot(made.root).items() if b != before.get(p)}
-    assert changed <= {"ocr-signs/ao/ao-5007.jpg.source.json"}
+    assert {i["name"] for i in items} == {"ao-5004", "ao-5006", "ao-5007", "ao-5008", "ao-5009"}      # what stayed open
+    assert snapshot(made.root) == before
 
 
 def test_commons_error_stops_before_any_write(made):
@@ -197,22 +181,22 @@ def test_wrong_root_is_refused(made, tmp_path_factory):
     with pytest.raises(SystemExit, match="neither"): made.main(["--root", str(tmp_path_factory.mktemp("empty"))])
 
 
-def test_later_failure_does_not_take_back_an_answer(made):
-    s = Session(); s.flickr["21"] = Reply(page(21, 2048, licence=0)); made.main(made.args + APPLY, session=s)     # a rendition, no evidence
-    first = sidecar(made, "ao-5006"); s.flickr["21"] = Reply("", 404); made.main(made.args + APPLY, session=s)
-    assert sidecar(made, "ao-5006") == first and "rendition" in first["derivative"]
+def test_flickr_facts_already_recorded_are_kept(made):
+    p = made.root / "ocr-signs" / "ao" / "ao-5006.jpg.source.json"; s = json.loads(p.read_text())
+    s.update(derivative="Flickr's 1024 px rendition", downloaded_url="https://api.openverse.org/v1/images/aa-21/thumb/",
+             flickr={"flickr_license": "CC BY 2.0"}, openverse_id="aa-21")
+    p.write_text(json.dumps(s, ensure_ascii=False, indent=2)); made.main(made.args + APPLY, session=Session())
+    assert json.loads(p.read_text()) == s
 
 
-def test_staged_flickr_photo_without_evidence_is_asked_again(made):
+@pytest.mark.parametrize("width, derivative", [(3000, ""), (1024, "Not recorded")])
+def test_staged_flickr_photo_is_settled_without_its_page(made, width, derivative):
     st = made.root / "staging" / "ao"; (st / "fz-21.jpg").write_bytes(b"x")
-    rec = {"key": "fz-21", "id": "z-21", "source": "openverse", "page_url": FL + "21", "original_url": "o", "width": 3000, "height": 2000,
+    rec = {"key": "fz-21", "id": "z-21", "source": "openverse", "page_url": FL + "21", "original_url": "o", "width": width, "height": 700,
            "license_norm": "CC BY 2.0"}
-    (st / "fz-21.cand.json").write_text(json.dumps(rec)); s = Session(); s.flickr["21"] = Reply("", 403)
-    get = lambda: json.loads((st / "fz-21.cand.json").read_text())
-    made.main(made.args + APPLY, session=s); assert get()["derivative"] == "" and "flickr_evidence" not in get()
-    made.main(made.args + APPLY, session=Session())
-    assert get()["derivative"] == "" and get()["flickr_evidence"]["flickr_license"] == "CC BY 2.0"
-    assert (get()["lat"], get()["location_from"]) == (1.5, "flickr")
+    (st / "fz-21.cand.json").write_text(json.dumps(rec)); made.main(made.args + APPLY, session=Session())
+    got = json.loads((st / "fz-21.cand.json").read_text())
+    assert got["derivative"][:12] == derivative and got == dict(rec, derivative=got["derivative"], downloaded_url="")
 
 
 def test_record_cut_short_is_reported_and_left(made, capsys):

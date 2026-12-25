@@ -3,9 +3,6 @@ export_repo.py and repair_sidecars.py. Importing this module touches neither dis
 import collections
 
 COMMONS_STEPS = (1920, 1280)
-FLICKR_OK = {4: "CC BY 2.0", 5: "CC BY-SA 2.0", 9: "CC0 1.0", 10: "Public domain", 11: "CC BY 4.0", 12: "CC BY-SA 4.0"}
-FLICKR_RENDITION = ("Flickr's published 1024 px 'large' rendition, served by the Openverse image "
-                    "API (Flickr originals were throttled for this client)")
 UNMODIFIED = "Unmodified original."
 # `derivative` is "" only for a file known to be the original. A record that has lost the answer says this.
 NOT_RECORDED = "Not recorded whether this file is the source's original or a smaller rendition of it"
@@ -28,10 +25,6 @@ def commons_urls(c):
             out.append((f"{base}/{step}px-{fn}", f"Wikimedia Commons standard {step}px-wide rendition (thumb.wikimedia.org)"))
     out.append((o, ""))
     return out
-
-
-def openverse_url(openverse_id):
-    return f"https://api.openverse.org/v1/images/{openverse_id}/thumb/?full_size=true&compressed=false"
 
 
 def copy_note(derivative):

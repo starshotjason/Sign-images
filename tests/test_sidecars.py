@@ -26,8 +26,6 @@ def bs(project, monkeypatch):
         size = (1920, 1440) if "1920px-" in url else (1024, 768)
         Image.new("RGB", size).save(path, "JPEG"); return b"x"
     monkeypatch.setattr(bs, "get", get)
-    evidence = {"flickr_license": "CC BY 2.0", "lat": 1.5, "lon": 2.5, "original_url": "https://live.staticflickr.com/1/77_bb_o.jpg"}
-    monkeypatch.setattr(bs, "flickr_original", lambda u: (evidence["original_url"], evidence))
     return bs
 
 
@@ -58,16 +56,43 @@ def test_commons_rendition_survives_later_passes(bs):
     assert ev["downloaded_url"] == first["downloaded_url"]
 
 
-def test_flickr_evidence_survives_later_passes(bs):
-    bs.FLICKR_BLOCKED_UNTIL[0] = bs.time.time() + 9999
+def stage_flickr(bs, **changes):
+    """A Flickr photo as fetch() staged it while it still read Flickr's pages."""
+    rec = dict(FLICKR, width=1024, height=768, lat=1.5, lon=2.5, location_from="flickr",
+               original_url="https://live.staticflickr.com/1/77_bb_o.jpg", downloaded_url="https://api.openverse.org/v1/images/0a-1b/thumb/",
+               derivative="Flickr's published 1024 px 'large' rendition, served by the Openverse image API",
+               flickr_evidence={"flickr_license": "CC BY 2.0", "lat": 1.5, "lon": 2.5}, **changes)
+    path = side(bs, "f0a-1b"); os.makedirs(os.path.dirname(path), exist_ok=True)
+    Image.new("RGB", (1024, 768)).save(photo(bs), "JPEG"); json.dump(rec, open(path, "w"))
+    return rec
+
+def photo(bs): return side(bs, "f0a-1b").replace(".cand.json", ".jpg")
+
+
+def test_staged_flickr_photo_keeps_its_record(bs):
+    first = stage_flickr(bs); data = open(photo(bs), "rb").read()
     ranked(bs, FLICKR); label(bs, "f0a-1b")
-    bs.fetch({"AO"}); first = json.load(open(side(bs, "f0a-1b")))
-    bs.fetch({"AO"})
-    assert json.load(open(side(bs, "f0a-1b"))) == first
-    assert first["original_url"].endswith("_o.jpg") and (first["lat"], first["location_from"]) == (1.5, "flickr")
+    bs.fetch({"AO"}); bs.fetch({"AO"})
+    assert json.load(open(side(bs, "f0a-1b"))) == first and open(photo(bs), "rb").read() == data and not bs.downloads
     (rec,), (ev,) = assembled(bs)
     assert "Openverse image API" in rec["derivative"] and ev["flickr"]["flickr_license"] == "CC BY 2.0"
     assert ev["openverse_id"] == "0a-1b"
+
+
+def test_new_flickr_candidates_are_left_out_and_counted(bs, capsys):
+    stage_flickr(bs)
+    ranked(bs, FLICKR, dict(FLICKR, id="2", key="f2"), dict(FLICKR, id="3", key="f3"), COMMONS,
+           dict(FLICKR, id="4", key="f4", provider="stocksnap", page_url="https://stocksnap.io/photo/4"))
+    bs.fetch({"AO"})
+    assert sorted(f for f in os.listdir(os.path.dirname(side(bs, "x"))) if f.endswith(".json")) == ["c11.cand.json", "f0a-1b.cand.json"]
+    assert len(bs.downloads) == 1 and "wikimedia" in bs.downloads[0]
+    assert "; 2 new Flickr candidates left out" in capsys.readouterr().out
+
+
+def test_flickr_photo_without_a_usable_record_is_left_alone(bs):
+    stage_flickr(bs); open(side(bs, "f0a-1b"), "w").write('{"key": "f0a')
+    ranked(bs, FLICKR); bs.fetch({"AO"})
+    assert os.path.exists(photo(bs)) and open(side(bs, "f0a-1b")).read() == '{"key": "f0a' and not bs.downloads
 
 
 def test_later_pass_still_refreshes_ranking_fields(bs):
